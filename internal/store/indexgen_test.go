@@ -258,22 +258,107 @@ func TestIndexKeepsHandWrittenIndex(t *testing.T) {
 	}
 }
 
+// Fixtures are shared with scripts/cleanup-stray-index_test.sh so the Go and
+// shell shape checks cannot drift: ok-* must pass, bad-* must fail.
 func TestIsGeneratedIndex(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		in   string
-		want bool
-	}{
-		{"empty", "", true},
-		{"sections", "# A\n\n* [x](x.md) - d\n* [y](y.md)\n\n# B\n\n* [z](z.md)\n", true},
-		{"frontmatter", "---\nokf_version: \"0.2\"\n---\n\n# A\n\n* [x](x.md)\n", true},
-		{"prose", "# A\n\nprose\n", false},
-		{"list before heading", "* [x](x.md)\n# A\n", false},
-		{"other frontmatter", "---\ntitle: x\n---\n\n# A\n", false},
-	} {
-		if got := isGeneratedIndex([]byte(tc.in)); got != tc.want {
-			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+	var files []string
+	for _, pat := range []string{"ok-*.md", "bad-*.md"} {
+		m, err := filepath.Glob("../../scripts/testdata/index-shape/" + pat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, m...)
+	}
+	if len(files) == 0 {
+		t.Fatal("no shared fixtures found")
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strings.HasPrefix(filepath.Base(f), "ok-")
+		if got := isGeneratedIndex(data); got != want {
+			t.Errorf("%s: got %v, want %v", filepath.Base(f), got, want)
 		}
 	}
+}
+
+// Every index the app emits must pass its own overwrite guard, whatever the
+// idea names and descriptions contain; otherwise that index.md freezes.
+func TestEmittedIndexesPassGeneratedCheck(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, dir := newTestStore(t)
+
+	names := []string{
+		"plain", "has ] bracket", "has [ open", "paren ) and (x)", "multi\nline name",
+		"crlf\r\nname", "日本語 ünï", "] [ ) ( * # -", "trailing space ",
+	}
+	descs := []string{
+		"", "simple", "with ] and ) and [", "multi\nline\ndescription", "crlf\r\ndesc",
+		"# looks like heading\n* [fake](x.md)", "unicode 説明 ✓", "  padded  ",
+	}
+	for i, n := range names {
+		idea := &model.Idea{Name: n, Description: descs[i%len(descs)], Body: "b\n"}
+		if err := s.Create(ctx, idea); err != nil {
+			t.Fatalf("Create %q: %v", n, err)
+		}
+	}
+	for i := range descs {
+		idea := &model.Idea{Name: "d" + strings.Repeat("x", i+1), Description: descs[i], Body: "b\n"}
+		if err := s.Create(ctx, idea); err != nil {
+			t.Fatalf("Create desc %q: %v", descs[i], err)
+		}
+	}
+	if err := s.regenerateIndexes(); err != nil {
+		t.Fatalf("regenerateIndexes: %v", err)
+	}
+	// A second pass proves the first pass's output was not frozen out.
+	if err := s.regenerateIndexes(); err != nil {
+		t.Fatalf("regenerateIndexes (2nd): %v", err)
+	}
+
+	var n int
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() != indexFilename {
+			return err
+		}
+		n++
+		if !isGeneratedIndex([]byte(readFile(t, p))) {
+			t.Errorf("emitted index fails isGeneratedIndex: %s\n%s", p, readFile(t, p))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < len(names) {
+		t.Errorf("only %d index.md files found", n)
+	}
+}
+
+// A repo idea still indexes its context/ concepts.
+func TestIndexRepoIdeaKeepsContext(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, dir := newTestStore(t)
+
+	idea := &model.Idea{Name: "Repo Idea", Description: "Is a repo.", Body: "b\n"}
+	if err := s.Create(ctx, idea); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	base := filepath.Join(dir, idea.Slug)
+	writeFile(t, filepath.Join(base, ".git", "HEAD"), "ref: x\n")
+	writeFile(t, filepath.Join(base, "context", "c.md"), "# ctx\n")
+	writeFile(t, filepath.Join(base, "docs", "x.md"), "# doc\n")
+	if err := s.regenerateIndexes(); err != nil {
+		t.Fatalf("regenerateIndexes: %v", err)
+	}
+	if got := readFile(t, filepath.Join(base, indexFilename)); !strings.Contains(got, "context") {
+		t.Errorf("idea index.md dropped context/:\n%s", got)
+	}
+	readFile(t, filepath.Join(base, "context", indexFilename))
+	assertNoFile(t, filepath.Join(base, "docs", indexFilename))
 }

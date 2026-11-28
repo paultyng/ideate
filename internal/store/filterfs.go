@@ -138,8 +138,13 @@ func newBundleExclude(raw fs.FS) func(p string, d fs.DirEntry) bool {
 			}
 			if d.IsDir() && len(segs) >= 2 {
 				// An idea that is itself a git repo indexes only its own
-				// top-level *.md; every subdir is repo content.
-				for _, dir := range []string{segs[0], p} {
+				// top-level *.md and context/ (OKF concept content); every
+				// other subdir is repo content.
+				dirs := []string{p}
+				if segs[1] != "context" {
+					dirs = append(dirs, segs[0])
+				}
+				for _, dir := range dirs {
 					if _, err := fs.Stat(raw, path.Join(dir, ".git")); err == nil {
 						return true
 					}

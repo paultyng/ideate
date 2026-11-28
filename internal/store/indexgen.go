@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	okf "github.com/paultyng/go-okf"
@@ -52,6 +51,11 @@ func (s *FSStore) regenerateIndexes() error {
 		return fmt.Errorf("loading okf bundle: %w", err)
 	}
 
+	for _, c := range b.Concepts() {
+		c.Title = collapseSpace(c.Title)
+		c.Description = collapseSpace(c.Description)
+	}
+
 	for dir, data := range b.RegenerateIndexes(nil) {
 		if dir == "" {
 			// RegenerateIndexes never sets OKFVersion; stamp it on the
@@ -77,27 +81,52 @@ func (s *FSStore) regenerateIndexes() error {
 	return nil
 }
 
-var (
-	generatedIndexLine   = regexp.MustCompile(`^\* \[[^\]]*\]\([^)]*\)( - .*)?$`)
-	generatedFrontmatter = regexp.MustCompile(`^---\nokf_version: [^\n]*\n---\n`)
-)
-
 // isGeneratedIndex reports whether data has the shape go-okf's Index.Bytes
-// emits: optional okf_version frontmatter, then only "# heading" and
-// "* [title](link)[ - desc]" lines, headed by a heading. Empty data counts as
-// generated (nothing to lose).
+// emits: optional okf_version frontmatter, then an H1, then only blank lines,
+// further "# " headings and "* [" entry lines. Link contents are not parsed.
+// CRLF and trailing whitespace are ignored; empty or whitespace-only data
+// counts as generated (nothing to lose). scripts/cleanup-stray-index.sh
+// implements the same check; both are tested against scripts/testdata/index-shape.
 func isGeneratedIndex(data []byte) bool {
-	body := generatedFrontmatter.ReplaceAllString(string(data), "")
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " \t\r")
+	}
+	i := 0
+	for i < len(lines) && lines[i] == "" {
+		i++
+	}
+	if i == len(lines) {
+		return true
+	}
+	if lines[i] == "---" && i == 0 {
+		i++
+		for ; i < len(lines) && lines[i] != "---"; i++ {
+			if !strings.HasPrefix(lines[i], "okf_version:") {
+				return false
+			}
+		}
+		if i == len(lines) {
+			return false
+		}
+		i++
+	}
 	seen := false
-	for _, line := range strings.Split(body, "\n") {
-		switch {
-		case line == "":
-		case strings.HasPrefix(line, "# "):
+	for ; i < len(lines); i++ {
+		switch l := lines[i]; {
+		case l == "":
+		case strings.HasPrefix(l, "# "):
 			seen = true
-		case seen && generatedIndexLine.MatchString(line):
+		case seen && strings.HasPrefix(l, "* ["):
 		default:
 			return false
 		}
 	}
-	return seen || strings.TrimSpace(string(data)) == ""
+	return seen
+}
+
+// collapseSpace folds all whitespace runs (including newlines) to single
+// spaces so a title or description stays on one index line.
+func collapseSpace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }

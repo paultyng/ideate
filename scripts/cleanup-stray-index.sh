@@ -13,9 +13,32 @@
 #   - untracked: `git ls-files --error-unmatch` exits exactly 1, or no repo
 #     encloses it; any other git failure skips the file and is reported
 # .backups/, repos/ and sessions/ are never descended into.
+# `--check-shape <file>` exits 0 when the file has generated shape (for tests).
 set -euo pipefail
 
 SINCE="${SINCE:-2026-11-26T13:48:00Z}"
+
+# Mirrors isGeneratedIndex in internal/store/indexgen.go (shared fixtures in
+# scripts/testdata/index-shape): go-okf Index.Bytes output is optional
+# okf_version frontmatter, an H1, then blank lines, "# " headings and "* [" lines.
+is_generated() {
+	awk '
+		{ sub(/[ \t\r]+$/, "") }
+		NR == 1 && $0 == "---" { fm = 1; any = 1; next }
+		fm == 1 { any = 1; if ($0 == "---") fm = 2; else if ($0 !~ /^okf_version:/) bad = 1; next }
+		$0 == "" { next }
+		{ any = 1 }
+		/^# / { seen = 1; next }
+		/^\* \[/ { if (!seen) bad = 1; next }
+		{ bad = 1 }
+		END { if (fm == 1) bad = 1; exit (bad || (any && !seen)) }
+	' "$1"
+}
+
+if [ "${1:-}" = "--check-shape" ]; then
+	is_generated "${2:?usage: --check-shape <file>}"
+	exit $?
+fi
 
 apply=0
 root=""
@@ -37,20 +60,8 @@ if cutoff=$(date -u -d "$SINCE" +%s 2>/dev/null); then :; else
 fi
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 
-is_generated() {
-	awk '
-		NR == 1 && $0 == "---" { fm = 1; next }
-		fm == 1 { if ($0 == "---") fm = 2; else if ($0 !~ /^okf_version: /) bad = 1; next }
-		/^$/ { next }
-		/^# / { if (!seen) seen = 1; next }
-		/^\* \[[^]]*\]\([^)]*\)( - .*)?$/ { if (!seen) bad = 1; n++; next }
-		{ bad = 1 }
-		END { exit (bad || !seen) }
-	' "$1"
-}
-
 in_excluded_path() {
-	local rel="$1" dir seg depth=0 acc=""
+	local rel="$1" dir seg depth=0 acc="" first="" second=""
 	dir="$(dirname "$rel")"
 	[ "$dir" = "." ] && return 1
 	local IFS=/ result=1
@@ -59,7 +70,10 @@ in_excluded_path() {
 		case "$seg" in .*) result=0; break ;; esac
 		depth=$((depth + 1))
 		acc="${acc:+$acc/}$seg"
+		if [ "$depth" -eq 1 ]; then first="$seg"; elif [ "$depth" -eq 2 ]; then second="$seg"; fi
 		if [ "$depth" -ge 2 ] && [ -e "$root/$acc/.git" ]; then result=0; break; fi
+		# git-repo idea: everything below it except context/ is excluded
+		if [ "$depth" -ge 2 ] && [ "$second" != context ] && [ -e "$root/$first/.git" ]; then result=0; break; fi
 	done
 	set +f
 	return "$result"
