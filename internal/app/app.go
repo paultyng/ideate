@@ -252,7 +252,7 @@ func primaryRepoDirs(reposDir string, entries []fs.DirEntry) []string {
 		key := canonicalRepo(dir)
 		g, ok := groups[key]
 		if !ok {
-			g = &group{base: filepath.Base(key), primary: dir}
+			g = &group{base: strings.TrimSuffix(filepath.Base(key), ".git"), primary: dir}
 			groups[key] = g
 			order = append(order, key)
 		}
@@ -282,11 +282,24 @@ func canonicalRepo(dir string) string {
 	if !filepath.IsAbs(gitdir) {
 		gitdir = filepath.Join(dir, gitdir)
 	}
-	root, _, found := strings.Cut(filepath.ToSlash(filepath.Clean(gitdir)), "/.git/worktrees/")
-	if !found || root == "" {
+	gitdir = filepath.Clean(gitdir)
+	common := ""
+	if cd, err := os.ReadFile(filepath.Join(gitdir, "commondir")); err == nil {
+		common = strings.TrimSpace(string(cd))
+		if !filepath.IsAbs(common) {
+			common = filepath.Join(gitdir, common)
+		}
+		common = filepath.Clean(common)
+	} else if filepath.Base(filepath.Dir(gitdir)) == "worktrees" {
+		common = filepath.Dir(filepath.Dir(gitdir))
+	}
+	if common == "" || common == "." || common == string(filepath.Separator) {
 		return dir
 	}
-	return filepath.FromSlash(root)
+	if filepath.Base(common) == ".git" {
+		return filepath.Dir(common)
+	}
+	return common
 }
 
 // Startup is called when the Wails app starts. It initializes the IPC server,

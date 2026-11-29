@@ -2,8 +2,10 @@ package app
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/paultyng/ideate/internal/model"
@@ -100,5 +102,48 @@ func TestIdeaGetter_IdeaRootFirst(t *testing.T) {
 	want := []string{filepath.Join(ideasDir, slug), filepath.Join(repos, "a1")}
 	if !slices.Equal(ic.AddDirs, want) {
 		t.Fatalf("got %v, want %v", ic.AddDirs, want)
+	}
+}
+
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func TestIdeaGetter_BareRepoWorktreesShareGroup(t *testing.T) {
+	root := t.TempDir()
+	bare := filepath.Join(root, "alpha.git")
+	gitRun(t, root, "init", "--bare", "-b", "main", bare)
+	tree := exec.Command("git", "-C", bare, "commit-tree", "-m", "x", "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+	sha, err := tree.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, bare, "update-ref", "refs/heads/main", strings.TrimSpace(string(sha)))
+
+	repos := filepath.Join(root, "repos")
+	for _, n := range []string{"alpha-feat", "alpha", "other"} {
+		gitRun(t, bare, "worktree", "add", "-b", "b-"+n, filepath.Join(repos, n), "main")
+	}
+	if got, want := primaries(t, repos), []string{"alpha"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestIdeaGetter_NormalWorktreeGroupsViaCommondir(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "alpha")
+	gitRun(t, root, "init", "-b", "main", main)
+	gitRun(t, main, "commit", "--allow-empty", "-m", "x")
+	repos := filepath.Join(root, "repos")
+	for _, n := range []string{"z", "alpha"} {
+		gitRun(t, main, "worktree", "add", "-b", "b-"+n, filepath.Join(repos, n))
+	}
+	if got, want := primaries(t, repos), []string{"alpha"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
