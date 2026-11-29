@@ -9,7 +9,8 @@
 #     paths store.newBundleExclude now skips)
 #   - mtime >= SINCE (first v0.1.7 migration)
 #   - content matches go-okf Index.Bytes (index.go): optional `okf_version`
-#     frontmatter, then only `# heading` and `* [title](link)[ - desc]` lines
+#     frontmatter, then `# heading` and `* [title](link)[ - desc]` lines (plus
+#     wrapped-description lines)
 #   - untracked: `git ls-files --error-unmatch` exits exactly 1, or no repo
 #     encloses it; any other git failure skips the file and is reported
 # .backups/, repos/ and sessions/ are never descended into.
@@ -19,19 +20,21 @@ set -euo pipefail
 SINCE="${SINCE:-2026-11-26T13:48:00Z}"
 
 # Mirrors isGeneratedIndex in internal/store/indexgen.go (shared fixtures in
-# scripts/testdata/index-shape): go-okf Index.Bytes output is optional
-# okf_version frontmatter, an H1, then blank lines, "# " headings and "* [" lines.
+# scripts/testdata/index-shape): optional okf_version frontmatter, an H1, then
+# blank lines, "# " headings, >=1 link-shaped "* [t](l)[ - d]" entry, and plain
+# wrapped-description lines directly after an entry.
 is_generated() {
 	awk '
 		{ sub(/[ \t\r]+$/, "") }
 		NR == 1 && $0 == "---" { fm = 1; any = 1; next }
 		fm == 1 { any = 1; if ($0 == "---") fm = 2; else if ($0 !~ /^okf_version:/) bad = 1; next }
-		$0 == "" { next }
+		$0 == "" { prev = 0; next }
 		{ any = 1 }
-		/^# / { seen = 1; next }
-		/^\* \[/ { if (!seen) bad = 1; next }
+		/^# / { seen = 1; prev = 1; next }
+		seen && /^\* \[/ && /\]\(/ && (/\)$/ || /\) - /) { n++; prev = 2; next }
+		prev == 2 && !/^#/ && !/^\* / && !/^- / { next }
 		{ bad = 1 }
-		END { if (fm == 1) bad = 1; exit (bad || (any && !seen)) }
+		END { if (fm == 1) bad = 1; exit (bad || (any && !n)) }
 	' "$1"
 }
 

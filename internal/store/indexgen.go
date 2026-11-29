@@ -52,6 +52,7 @@ func (s *FSStore) regenerateIndexes() error {
 	}
 
 	for _, c := range b.Concepts() {
+		c.Type = collapseSpace(c.Type)
 		c.Title = collapseSpace(c.Title)
 		c.Description = collapseSpace(c.Description)
 	}
@@ -82,11 +83,13 @@ func (s *FSStore) regenerateIndexes() error {
 }
 
 // isGeneratedIndex reports whether data has the shape go-okf's Index.Bytes
-// emits: optional okf_version frontmatter, then an H1, then only blank lines,
-// further "# " headings and "* [" entry lines. Link contents are not parsed.
-// CRLF and trailing whitespace are ignored; empty or whitespace-only data
-// counts as generated (nothing to lose). scripts/cleanup-stray-index.sh
-// implements the same check; both are tested against scripts/testdata/index-shape.
+// emits: optional okf_version frontmatter, an H1, then blank lines, "# "
+// headings, and at least one link-shaped entry "* [title](link)[ - desc]".
+// A plain line directly after an entry is accepted as a wrapped description
+// (v0.1.7 emitted newlines). Link contents are not parsed. CRLF and trailing
+// whitespace are ignored; empty or whitespace-only data counts as generated.
+// scripts/cleanup-stray-index.sh implements the same check; both are tested
+// against scripts/testdata/index-shape.
 func isGeneratedIndex(data []byte) bool {
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 	for i, l := range lines {
@@ -111,18 +114,34 @@ func isGeneratedIndex(data []byte) bool {
 		}
 		i++
 	}
-	seen := false
+	const (
+		none = iota
+		heading
+		entry
+	)
+	seen, entries, prev := false, 0, none
 	for ; i < len(lines); i++ {
-		switch l := lines[i]; {
+		l := lines[i]
+		switch {
 		case l == "":
+			prev = none
 		case strings.HasPrefix(l, "# "):
-			seen = true
-		case seen && strings.HasPrefix(l, "* ["):
+			seen, prev = true, heading
+		case seen && isEntryLine(l):
+			entries++
+			prev = entry
+		case prev == entry && !strings.HasPrefix(l, "#") &&
+			!strings.HasPrefix(l, "* ") && !strings.HasPrefix(l, "- "):
 		default:
 			return false
 		}
 	}
-	return seen
+	return entries > 0
+}
+
+func isEntryLine(l string) bool {
+	return strings.HasPrefix(l, "* [") && strings.Contains(l, "](") &&
+		(strings.HasSuffix(l, ")") || strings.Contains(l, ") - "))
 }
 
 // collapseSpace folds all whitespace runs (including newlines) to single

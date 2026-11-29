@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -311,6 +312,11 @@ func TestEmittedIndexesPassGeneratedCheck(t *testing.T) {
 		if err := s.Create(ctx, idea); err != nil {
 			t.Fatalf("Create desc %q: %v", descs[i], err)
 		}
+	}
+	types := []string{"a\\nb", " ", "t ] [ )", "x\\r\\ny"}
+	for i, ty := range types {
+		writeFile(t, filepath.Join(dir, "loose", fmt.Sprintf("c%d.md", i)),
+			fmt.Sprintf("---\ntype: \"%s\"\ntitle: \"Fix [beta] ] login %d\"\ndescription: \"d\\ne\"\n---\nbody\n", ty, i))
 	}
 	if err := s.regenerateIndexes(); err != nil {
 		t.Fatalf("regenerateIndexes: %v", err)
