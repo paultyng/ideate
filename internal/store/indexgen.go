@@ -59,12 +59,8 @@ func (s *FSStore) regenerateIndexes() error {
 
 	for dir, data := range b.RegenerateIndexes(nil) {
 		if dir == "" {
-			// RegenerateIndexes never sets OKFVersion; stamp it on the
-			// bundle root by reparsing and re-rendering.
-			if idx, perr := okf.ParseIndex(data); perr == nil {
-				idx.OKFVersion = okfBundleVersion
-				data = idx.Bytes()
-			}
+			// Prepend the frontmatter instead of reparsing, which drops entries with ] or ) in them.
+			data = append(fmt.Appendf(nil, "---\nokf_version: %q\n---\n\n", okfBundleVersion), data...)
 		}
 		target := filepath.Join(s.ideasDir, filepath.FromSlash(dir), indexFilename)
 		if existing, rerr := os.ReadFile(target); rerr == nil {

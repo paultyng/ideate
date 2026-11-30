@@ -368,3 +368,34 @@ func TestIndexRepoIdeaKeepsContext(t *testing.T) {
 	readFile(t, filepath.Join(base, "context", indexFilename))
 	assertNoFile(t, filepath.Join(base, "docs", indexFilename))
 }
+
+// The root index keeps entries whose title has "]" or link has ")", stays
+// generated-shaped, and keeps updating on later writes.
+func TestRootIndexKeepsTrickyEntries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, dir := newTestStore(t)
+
+	writeFile(t, filepath.Join(dir, "a.md"), "---\ntype: note\ntitle: \"Fix [beta] login\"\n---\nbody\n")
+	writeFile(t, filepath.Join(dir, "b (1).md"), "---\ntype: note\ntitle: B\n---\nbody\n")
+	if err := s.regenerateIndexes(); err != nil {
+		t.Fatalf("regenerateIndexes: %v", err)
+	}
+	root := filepath.Join(dir, indexFilename)
+	got := readFile(t, root)
+	for _, want := range []string{"---\nokf_version: \"0.2\"\n---\n\n", "* [Fix [beta] login](a.md)", "(b (1).md)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("root index missing %q:\n%s", want, got)
+		}
+	}
+	if !isGeneratedIndex([]byte(got)) {
+		t.Fatalf("root index fails isGeneratedIndex:\n%s", got)
+	}
+
+	if err := s.Create(ctx, &model.Idea{Name: "Later Idea", Description: "d", Body: "b\n"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got := readFile(t, root); !strings.Contains(got, "(later-idea/index.md)") {
+		t.Errorf("root index not updated after write:\n%s", got)
+	}
+}
