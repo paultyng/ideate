@@ -22,7 +22,8 @@ SINCE="${SINCE:-2026-11-26T13:48:00Z}"
 # Mirrors isGeneratedIndex in internal/store/indexgen.go (shared fixtures in
 # scripts/testdata/index-shape): optional okf_version frontmatter, an H1, then
 # blank lines, "# " headings, >=1 link-shaped "* [t](l)[ - d]" entry, and plain
-# wrapped-description lines directly after an entry.
+# wrapped-description lines directly after an entry (not indented, quoted,
+# fenced, table or numbered: those are hand-written).
 is_generated() {
 	awk '
 		{ sub(/[ \t\r]+$/, "") }
@@ -32,7 +33,7 @@ is_generated() {
 		{ any = 1 }
 		/^# / { seen = 1; prev = 1; next }
 		seen && /^\* \[/ && /\]\(/ && (/\)$/ || /\) - /) { n++; prev = 2; next }
-		prev == 2 && !/^#/ && !/^\* / && !/^- / { next }
+		prev == 2 && !/^#/ && !/^\* / && !/^- / && !/^[ \t>`|]/ && !/^[0-9]+[.)]/ { next }
 		{ bad = 1 }
 		END { if (fm == 1) bad = 1; exit (bad || (any && !n)) }
 	' "$1"

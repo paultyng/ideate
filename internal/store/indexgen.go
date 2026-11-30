@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	okf "github.com/paultyng/go-okf"
@@ -82,7 +83,8 @@ func (s *FSStore) regenerateIndexes() error {
 // emits: optional okf_version frontmatter, an H1, then blank lines, "# "
 // headings, and at least one link-shaped entry "* [title](link)[ - desc]".
 // A plain line directly after an entry is accepted as a wrapped description
-// (v0.1.7 emitted newlines). Link contents are not parsed. CRLF and trailing
+// (v0.1.7 emitted newlines); one that is indented or starts with ">", "`", "|"
+// or a "1." / "1)" marker is treated as hand-written. Link contents are not parsed. CRLF and trailing
 // whitespace are ignored; empty or whitespace-only data counts as generated.
 // scripts/cleanup-stray-index.sh implements the same check; both are tested
 // against scripts/testdata/index-shape.
@@ -126,13 +128,20 @@ func isGeneratedIndex(data []byte) bool {
 		case seen && isEntryLine(l):
 			entries++
 			prev = entry
-		case prev == entry && !strings.HasPrefix(l, "#") &&
-			!strings.HasPrefix(l, "* ") && !strings.HasPrefix(l, "- "):
+		case prev == entry && isPlainContinuation(l):
 		default:
 			return false
 		}
 	}
 	return entries > 0
+}
+
+var orderedMarkerRe = regexp.MustCompile(`^[0-9]+[.)]`)
+
+// Indented, quoted, fenced, table and numbered lines are markdown a human wrote.
+func isPlainContinuation(l string) bool {
+	return !strings.HasPrefix(l, "#") && !strings.HasPrefix(l, "* ") && !strings.HasPrefix(l, "- ") &&
+		!strings.ContainsAny(l[:1], " \t>`|") && !orderedMarkerRe.MatchString(l)
 }
 
 func isEntryLine(l string) bool {
