@@ -52,6 +52,7 @@ func initIntegrationRepo(t *testing.T, dir, origin string) {
 	run("init", "--initial-branch=main")
 	run("config", "user.email", "test@example.com")
 	run("config", "user.name", "Test")
+	run("config", "commit.gpgsign", "false")
 	if origin != "" {
 		run("config", "remote.origin.url", origin)
 	}
