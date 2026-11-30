@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	okf "github.com/paultyng/go-okf"
@@ -82,10 +81,10 @@ func (s *FSStore) regenerateIndexes() error {
 // isGeneratedIndex reports whether data has the shape go-okf's Index.Bytes
 // emits: optional okf_version frontmatter, an H1, then blank lines, "# "
 // headings, and at least one link-shaped entry "* [title](link)[ - desc]".
-// A plain line directly after an entry is accepted as a wrapped description
-// (v0.1.7 emitted newlines); one that is indented or starts with ">", "`", "|"
-// or a "1." / "1)" marker is treated as hand-written. Link contents are not parsed. CRLF and trailing
-// whitespace are ignored; empty or whitespace-only data counts as generated.
+// A line directly after an entry is accepted as a wrapped description
+// (v0.1.7 emitted newlines) only if it starts with an ASCII letter or digit
+// and not a "1." / "1)" marker; anything else is treated as hand-written.
+// Link contents are not parsed. CRLF and trailing whitespace are ignored; empty or whitespace-only data counts as generated.
 // scripts/cleanup-stray-index.sh implements the same check; both are tested
 // against scripts/testdata/index-shape.
 func isGeneratedIndex(data []byte) bool {
@@ -136,12 +135,18 @@ func isGeneratedIndex(data []byte) bool {
 	return entries > 0
 }
 
-var orderedMarkerRe = regexp.MustCompile(`^[0-9]+[.)]`)
-
-// Indented, quoted, fenced, table and numbered lines are markdown a human wrote.
+// Allow-list, byte-wise: any other leading byte may open markdown a human wrote.
 func isPlainContinuation(l string) bool {
-	return !strings.HasPrefix(l, "#") && !strings.HasPrefix(l, "* ") && !strings.HasPrefix(l, "- ") &&
-		!strings.ContainsAny(l[:1], " \t>`|") && !orderedMarkerRe.MatchString(l)
+	c := l[0]
+	if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+		return false
+	}
+	for j := 0; j < len(l) && l[j] >= '0' && l[j] <= '9'; j++ {
+		if j+1 < len(l) && (l[j+1] == '.' || l[j+1] == ')') {
+			return false
+		}
+	}
+	return true
 }
 
 func isEntryLine(l string) bool {
