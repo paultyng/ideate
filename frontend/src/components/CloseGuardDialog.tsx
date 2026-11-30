@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { EventsOn } from '../wailsjs/runtime/runtime'
-import { ForceQuit } from '../wailsjs/go/app/App'
+import { ForceQuit } from '../lib/backend'
 
 interface BusySession {
   slug: string

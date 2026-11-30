@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Coffee } from 'lucide-react'
-import { GetAppStatus } from '../wailsjs/go/app/App'
+import { GetAppStatus } from '../lib/backend'
 import useSleepState from '../hooks/useSleepState'
 import GlobalSessionBar from './GlobalSessionBar'
 import PendingReviewsBar from './PendingReviewsBar'

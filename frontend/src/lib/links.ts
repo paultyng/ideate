@@ -13,7 +13,7 @@
 // rendered markdown can't reach BrowserOpenURL.
 
 import { BrowserOpenURL } from '../wailsjs/runtime/runtime'
-import type { store } from '../wailsjs/go/models'
+import type { store } from '../lib/types'
 
 export type Classified =
   | { kind: 'external'; url: string }

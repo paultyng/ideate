@@ -22,7 +22,7 @@
 import type { NavigateFunction } from 'react-router-dom'
 
 import { openExternal } from './links'
-import { ResolveActiveSession } from '../wailsjs/go/app/App'
+import { ResolveActiveSession } from '../lib/backend'
 
 // TranslatedIdeateURL is the tagged-union return shape of
 // `translateIdeateURL`. `'route'` carries a ready-to-navigate HashRouter

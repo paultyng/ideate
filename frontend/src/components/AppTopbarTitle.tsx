@@ -42,7 +42,7 @@ export default function AppTopbarTitle() {
       return
     }
     let cancelled = false
-    import('../wailsjs/go/app/App')
+    import('../lib/backend')
       .then((mod) => {
         const fn = (mod as Record<string, unknown>)['GetIdea'] as
           | ((s: string) => Promise<IdeaSummary>)

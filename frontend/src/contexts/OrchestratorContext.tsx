@@ -3,7 +3,7 @@ import {
   StartRootSession,
   GetRunningRootSession,
   ListAgentTypes,
-} from '../wailsjs/go/app/App'
+} from '../lib/backend'
 import { EventsOn } from '../wailsjs/runtime/runtime'
 
 // OrchestratorMode controls where the orchestrator's TerminalPanel renders.

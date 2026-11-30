@@ -7,9 +7,9 @@ import {
   ListRepoFiles,
   ListIdeaSessions,
   ListPendingReviews,
-} from '../wailsjs/go/app/App'
+} from '../lib/backend'
 import { EventsOn } from '../wailsjs/runtime/runtime'
-import { app, store, model } from '../wailsjs/go/models'
+import { app, store, model } from '../lib/types'
 import HistoryPanel from '../components/HistoryPanel'
 import MarkdownViewer from '../components/MarkdownViewer'
 import TopbarActions from '../components/TopbarActions'

@@ -1,5 +1,5 @@
 import { resolveSessionTarget, useNavigateToIdeaSession } from '../lib/sessionNav'
-import { model, store } from '../wailsjs/go/models'
+import { model, store } from '../lib/types'
 import CardShell from './CardShell'
 import SessionStatusIcon from './SessionStatusIcon'
 import IdeaStatusIcon from './IdeaStatusIcon'
