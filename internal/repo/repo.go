@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/go-git/go-billy/v6/osfs"
 	"github.com/go-git/go-git/v6"
@@ -51,6 +52,10 @@ type Status struct {
 	Ahead  int
 	Behind int
 }
+
+// addMu serializes admin-name selection and worktree creation: two concurrent
+// adds could otherwise both pick the same free name.
+var addMu sync.Mutex
 
 // AddWorktree creates a linked worktree of canonical at worktreePath checked
 // out on branch. If branch already exists in canonical, it's checked out;
@@ -92,6 +97,8 @@ func AddWorktree(_ context.Context, canonical, worktreePath, branch string) erro
 	if err := os.MkdirAll(worktreePath, 0o755); err != nil {
 		return fmt.Errorf("creating worktree dir: %w", err)
 	}
+	addMu.Lock()
+	defer addMu.Unlock()
 	adminName := freeAdminName(canonical, filepath.Base(worktreePath))
 	if err := wts.Add(
 		osfs.New(worktreePath),
@@ -195,7 +202,7 @@ var ErrWorktreeNotOwned = errors.New("worktree metadata not owned by this worktr
 
 // WorktreeAdmin returns the absolute admin dir named by the `gitdir:` line of
 // <worktreePath>/.git, after verifying that <admin>/gitdir points back at
-// <worktreePath>/.git, or at a path that no longer exists. A symlinked
+// <worktreePath>/.git. A stale or dangling back-pointer, a symlinked
 // worktreePath or any other mismatch wraps ErrWorktreeNotOwned.
 func WorktreeAdmin(worktreePath string) (string, error) {
 	if fi, err := os.Lstat(worktreePath); err != nil || fi.Mode()&os.ModeSymlink != 0 {
@@ -222,11 +229,6 @@ func WorktreeAdmin(worktreePath string) (string, error) {
 	backPath, err := resolveFrom(admin, strings.TrimSpace(string(back)))
 	if err != nil {
 		return "", err
-	}
-	// A back-pointer to a path that no longer exists is stale (the idea dir
-	// was moved); `git worktree prune` treats it the same way.
-	if _, err := os.Stat(backPath); errors.Is(err, os.ErrNotExist) {
-		return admin, nil
 	}
 	want, err := filepath.EvalSymlinks(dotgit)
 	if err != nil {
