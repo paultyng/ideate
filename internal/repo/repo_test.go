@@ -2,6 +2,8 @@ package repo
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,6 +121,144 @@ func TestRemoveWorktreeDirty(t *testing.T) {
 	// With force: should succeed.
 	if err := RemoveWorktree(ctx, worktree, true); err != nil {
 		t.Errorf("RemoveWorktree with force on dirty worktree: %v", err)
+	}
+}
+
+// gitAdmin returns the admin dir named by worktree's .git file.
+func gitAdmin(t *testing.T, worktree string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(worktree, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), "gitdir:"))
+}
+
+// siblingWorktrees builds A at <ideaA>/repos/x (admin worktrees/x) and B at
+// <ideaB>/repos/x (admin worktrees/x<N>) with real git.
+func siblingWorktrees(t *testing.T) (canonical, a, b string) {
+	t.Helper()
+	canonical = setupGitRepo(t)
+	a = filepath.Join(t.TempDir(), "repos", "x")
+	b = filepath.Join(t.TempDir(), "repos", "x")
+	mustGit(t, canonical, "worktree", "add", "--detach", a)
+	mustGit(t, canonical, "worktree", "add", "--detach", b)
+	if got := gitAdmin(t, a); filepath.Base(got) != "x" {
+		t.Fatalf("A admin = %s, want leaf x", got)
+	}
+	if got := filepath.Base(gitAdmin(t, b)); got == "x" {
+		t.Fatalf("B admin = %s, want a name other than the leaf", got)
+	}
+	return canonical, a, b
+}
+
+func gitOK(t *testing.T, dir string) {
+	t.Helper()
+	if out, err := exec.Command("git", "-C", dir, "status").CombinedOutput(); err != nil {
+		t.Errorf("git status in %s: %s: %v", dir, out, err)
+	}
+}
+
+func assertExists(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s should exist: %v", p, err)
+		}
+	}
+}
+
+func TestRemoveWorktreeAdminNameDiffersFromLeaf(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+
+	canonical, a, b := siblingWorktrees(t)
+	adminB := gitAdmin(t, b)
+
+	if err := RemoveWorktree(context.Background(), b, false); err != nil {
+		t.Fatalf("RemoveWorktree(B): %v", err)
+	}
+	for _, p := range []string{b, adminB} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s should be gone; stat err = %v", p, err)
+		}
+	}
+	assertExists(t, filepath.Join(canonical, ".git", "worktrees", "x"), a)
+	gitOK(t, a)
+}
+
+func TestRemoveWorktreeNotOwned(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+
+	setup := map[string]func(t *testing.T) (worktree string, keep []string){
+		"foreign pointer": func(t *testing.T) (string, []string) {
+			canonical, a, b := siblingWorktrees(t)
+			adminA := gitAdmin(t, a)
+			if err := os.WriteFile(filepath.Join(b, ".git"), []byte("gitdir: "+adminA+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return b, []string{a, adminA, filepath.Join(canonical, ".git", "worktrees", "x")}
+		},
+		"missing admin": func(t *testing.T) (string, []string) {
+			_, _, b := siblingWorktrees(t)
+			if err := os.RemoveAll(gitAdmin(t, b)); err != nil {
+				t.Fatal(err)
+			}
+			return b, nil
+		},
+		".git is a directory": func(t *testing.T) (string, []string) {
+			return setupGitRepo(t), nil
+		},
+		"bare canonical": func(t *testing.T) (string, []string) {
+			bare := filepath.Join(t.TempDir(), "bare.git")
+			mustGit(t, setupGitRepo(t), "clone", "--bare", ".", bare)
+			wt := filepath.Join(t.TempDir(), "wt")
+			mustGit(t, bare, "worktree", "add", "--detach", wt)
+			return wt, []string{gitAdmin(t, wt)}
+		},
+	}
+	for name, mk := range setup {
+		for _, force := range []bool{false, true} {
+			t.Run(name+"/force="+fmt.Sprint(force), func(t *testing.T) {
+				t.Parallel()
+				wt, keep := mk(t)
+				err := RemoveWorktree(context.Background(), wt, force)
+				if !errors.Is(err, ErrWorktreeNotOwned) {
+					t.Fatalf("err = %v, want ErrWorktreeNotOwned", err)
+				}
+				assertExists(t, append(keep, wt)...)
+			})
+		}
+	}
+}
+
+func TestRemoveWorktreeRelativeGitdir(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+
+	_, _, b := siblingWorktrees(t)
+	admin := gitAdmin(t, b)
+	relAdmin, err := filepath.Rel(b, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relBack, err := filepath.Rel(admin, filepath.Join(b, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b, ".git"), []byte("gitdir: "+relAdmin+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte(relBack+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RemoveWorktree(context.Background(), b, false); err != nil {
+		t.Fatalf("RemoveWorktree with relative paths: %v", err)
+	}
+	if _, err := os.Stat(admin); !os.IsNotExist(err) {
+		t.Errorf("admin should be gone; stat err = %v", err)
 	}
 }
 

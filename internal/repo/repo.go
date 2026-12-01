@@ -178,17 +178,83 @@ func SetUpstream(_ context.Context, worktreePath, upstreamRef, branch string) (b
 	return true, nil
 }
 
+// ErrWorktreeNotOwned reports that a worktree's git metadata is missing or
+// belongs to a different worktree, so removing it could destroy another
+// worktree's admin dir.
+var ErrWorktreeNotOwned = errors.New("worktree metadata not owned by this worktree")
+
+// worktreeAdmin returns the absolute admin dir named by the `gitdir:` line of
+// <worktreePath>/.git, after verifying that <admin>/gitdir points back at
+// <worktreePath>/.git. Any mismatch wraps ErrWorktreeNotOwned.
+func worktreeAdmin(worktreePath string) (string, error) {
+	dotgit := filepath.Join(worktreePath, ".git")
+	data, err := os.ReadFile(dotgit)
+	if err != nil {
+		return "", fmt.Errorf("reading %s: %w", dotgit, errors.Join(ErrWorktreeNotOwned, err))
+	}
+	const prefix = "gitdir:"
+	line := strings.TrimSpace(string(data))
+	if !strings.HasPrefix(line, prefix) {
+		return "", fmt.Errorf("%s: missing 'gitdir:' prefix: %w", dotgit, ErrWorktreeNotOwned)
+	}
+	admin, err := resolveFrom(worktreePath, strings.TrimSpace(strings.TrimPrefix(line, prefix)))
+	if err != nil {
+		return "", err
+	}
+	back, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+	if err != nil {
+		return "", fmt.Errorf("reading admin gitdir in %s: %w", admin, errors.Join(ErrWorktreeNotOwned, err))
+	}
+	backPath, err := resolveFrom(admin, strings.TrimSpace(string(back)))
+	if err != nil {
+		return "", err
+	}
+	want, err := filepath.EvalSymlinks(dotgit)
+	if err != nil {
+		return "", fmt.Errorf("resolving %s: %w", dotgit, err)
+	}
+	got, err := filepath.EvalSymlinks(backPath)
+	if err != nil || got != want {
+		return "", fmt.Errorf("admin dir %s points at %s, not %s: %w", admin, backPath, dotgit, ErrWorktreeNotOwned)
+	}
+	return admin, nil
+}
+
+// resolveFrom returns p as a clean absolute path, resolving a relative p
+// against base.
+func resolveFrom(base, p string) (string, error) {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(base, p)
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("resolving %s: %w", p, err)
+	}
+	return abs, nil
+}
+
 // RemoveWorktree removes the worktree at worktreePath. With force, the
 // uncommitted-changes safety check is skipped — mirrors `git worktree remove
 // --force`.
+//
+// The admin dir is the one named by the worktree's own `.git` file, never
+// derived from the folder name, and it must point back at this worktree.
+// Otherwise nothing is touched and the error wraps ErrWorktreeNotOwned.
 //
 // v6's Remove only deletes the admin metadata at
 // `<canonical>/.git/worktrees/<name>`; we delete the on-disk worktree
 // directory afterward to match `git worktree remove` end-to-end.
 func RemoveWorktree(ctx context.Context, worktreePath string, force bool) error {
+	admin, err := worktreeAdmin(worktreePath)
+	if err != nil {
+		return err
+	}
 	canonical, err := Canonical(ctx, worktreePath)
 	if err != nil {
 		return fmt.Errorf("resolving canonical: %w", err)
+	}
+	if filepath.Dir(admin) != filepath.Join(canonical, ".git", "worktrees") {
+		return fmt.Errorf("admin dir %s is not under %s: %w", admin, canonical, ErrWorktreeNotOwned)
 	}
 	if !force {
 		dirty, err := isDirty(ctx, worktreePath)
@@ -207,8 +273,7 @@ func RemoveWorktree(ctx context.Context, worktreePath string, force bool) error 
 	if err != nil {
 		return fmt.Errorf("worktree manager: %w", err)
 	}
-	adminName := filepath.Base(worktreePath)
-	if err := wts.Remove(adminName); err != nil {
+	if err := wts.Remove(filepath.Base(admin)); err != nil {
 		return fmt.Errorf("worktree remove: %w", err)
 	}
 	if err := os.RemoveAll(worktreePath); err != nil {
