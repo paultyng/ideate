@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -61,6 +62,43 @@ func (r *emitRecorder) waitForSlug(t *testing.T, slug string, timeout time.Durat
 			t.Fatalf("did not see %s for slug %q in %v; got %+v", EventIdeaChanged, slug, timeout, r.events)
 		}
 	}
+}
+
+// waitForRepo blocks until a repo:changed event for slug/name has been
+// emitted, or fails the test on timeout.
+func (r *emitRecorder) waitForRepo(t *testing.T, slug, name string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.After(timeout)
+	for {
+		if r.countRepo(slug, name) > 0 {
+			return
+		}
+		select {
+		case <-r.wakeup:
+		case <-deadline:
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			t.Fatalf("did not see %s for %s/%s in %v; got %+v", EventRepoChanged, slug, name, timeout, r.events)
+		}
+	}
+}
+
+// countRepo returns how many repo:changed emits matched slug/name. An empty
+// name matches any worktree of the slug.
+func (r *emitRecorder) countRepo(slug, name string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, ev := range r.events {
+		if ev.name != EventRepoChanged {
+			continue
+		}
+		p, ok := ev.data.(RepoChangedPayload)
+		if ok && p.Slug == slug && (name == "" || p.Name == name) {
+			n++
+		}
+	}
+	return n
 }
 
 // countSlug returns how many emits matched the slug.
@@ -281,5 +319,52 @@ func TestWatcher_ReloadsConfigOnWrite(t *testing.T) {
 	time.Sleep(2 * debounceWindow)
 	if got := rec.countSlug(configFilename); got != 0 {
 		t.Errorf("config.json triggered %d idea:changed emits, want 0", got)
+	}
+}
+
+func TestWatcher_WorktreeAdminNameDiffersFromLeaf(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	canonical := t.TempDir()
+	git := func(dir string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.email", "test@test.com"},
+		{"config", "user.name", "Test"},
+		{"config", "commit.gpgsign", "false"},
+		{"commit", "--allow-empty", "-m", "initial"},
+	} {
+		git(canonical, args...)
+	}
+	// A takes admin "x"; B has the same leaf but git names its admin "x1".
+	wtA := filepath.Join(root, "idea-a", "repos", "x")
+	wtB := filepath.Join(root, "idea-b", "repos", "x")
+	for _, wt := range []string{wtA, wtB} {
+		if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		git(canonical, "worktree", "add", "--detach", wt)
+	}
+
+	rec := newEmitRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := startWatcher(ctx, root, rec.emit, nil); err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
+
+	git(wtB, "checkout", "-b", "other")
+
+	rec.waitForRepo(t, "idea-b", "x", 3*time.Second)
+	// Let any stray debounced emit for A surface before asserting absence.
+	time.Sleep(2 * debounceWindow)
+	if n := rec.countRepo("idea-a", ""); n != 0 {
+		t.Errorf("idea-a got %d repo:changed events, want 0", n)
 	}
 }

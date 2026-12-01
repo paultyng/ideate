@@ -356,15 +356,6 @@ func TestOriginURL(t *testing.T) {
 	}
 }
 
-func TestWorktreeAdminDir(t *testing.T) {
-	t.Parallel()
-	got := WorktreeAdminDir("/srv/canonical", "leaf")
-	want := filepath.Join("/srv/canonical", ".git", "worktrees", "leaf")
-	if got != want {
-		t.Errorf("WorktreeAdminDir = %q, want %q", got, want)
-	}
-}
-
 // setupGitRepo initializes a git repo in a fresh temp dir with one commit on
 // `main`. Returns the absolute repo path.
 func setupGitRepo(t *testing.T) string {

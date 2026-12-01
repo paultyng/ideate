@@ -183,10 +183,10 @@ func SetUpstream(_ context.Context, worktreePath, upstreamRef, branch string) (b
 // worktree's admin dir.
 var ErrWorktreeNotOwned = errors.New("worktree metadata not owned by this worktree")
 
-// worktreeAdmin returns the absolute admin dir named by the `gitdir:` line of
+// WorktreeAdmin returns the absolute admin dir named by the `gitdir:` line of
 // <worktreePath>/.git, after verifying that <admin>/gitdir points back at
 // <worktreePath>/.git. Any mismatch wraps ErrWorktreeNotOwned.
-func worktreeAdmin(worktreePath string) (string, error) {
+func WorktreeAdmin(worktreePath string) (string, error) {
 	dotgit := filepath.Join(worktreePath, ".git")
 	data, err := os.ReadFile(dotgit)
 	if err != nil {
@@ -245,7 +245,7 @@ func resolveFrom(base, p string) (string, error) {
 // `<canonical>/.git/worktrees/<name>`; we delete the on-disk worktree
 // directory afterward to match `git worktree remove` end-to-end.
 func RemoveWorktree(ctx context.Context, worktreePath string, force bool) error {
-	admin, err := worktreeAdmin(worktreePath)
+	admin, err := WorktreeAdmin(worktreePath)
 	if err != nil {
 		return err
 	}
@@ -356,14 +356,6 @@ func Canonical(_ context.Context, worktreePath string) (string, error) {
 		return "", fmt.Errorf("resolving canonical path: %w", err)
 	}
 	return filepath.Clean(abs), nil
-}
-
-// WorktreeAdminDir returns the canonical-side admin directory for the named
-// linked worktree (<canonical>/.git/worktrees/<name>). The watcher uses this
-// path to detect HEAD changes (branch switches) without watching the noisy
-// worktree contents.
-func WorktreeAdminDir(canonical, name string) string {
-	return filepath.Join(canonical, ".git", "worktrees", name)
 }
 
 // OriginURL returns the URL configured for the `origin` remote, or "" if no
