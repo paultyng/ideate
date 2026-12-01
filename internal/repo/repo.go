@@ -92,7 +92,7 @@ func AddWorktree(_ context.Context, canonical, worktreePath, branch string) erro
 	if err := os.MkdirAll(worktreePath, 0o755); err != nil {
 		return fmt.Errorf("creating worktree dir: %w", err)
 	}
-	adminName := filepath.Base(worktreePath)
+	adminName := freeAdminName(canonical, filepath.Base(worktreePath))
 	if err := wts.Add(
 		osfs.New(worktreePath),
 		adminName,
@@ -117,6 +117,16 @@ func AddWorktree(_ context.Context, canonical, worktreePath, branch string) erro
 		return fmt.Errorf("checkout %q: %w", branch, err)
 	}
 	return nil
+}
+
+// freeAdminName returns name, or name plus the lowest numeric suffix, such
+// that no admin dir by that name exists in canonical, as git does.
+func freeAdminName(canonical, name string) string {
+	candidate := name
+	for i := 1; WorktreeAdminExists(canonical, candidate); i++ {
+		candidate = fmt.Sprintf("%s%d", name, i)
+	}
+	return candidate
 }
 
 // WorktreeAdminExists reports whether canonical has a registered worktree
@@ -185,8 +195,12 @@ var ErrWorktreeNotOwned = errors.New("worktree metadata not owned by this worktr
 
 // WorktreeAdmin returns the absolute admin dir named by the `gitdir:` line of
 // <worktreePath>/.git, after verifying that <admin>/gitdir points back at
-// <worktreePath>/.git. Any mismatch wraps ErrWorktreeNotOwned.
+// <worktreePath>/.git, or at a path that no longer exists. A symlinked
+// worktreePath or any other mismatch wraps ErrWorktreeNotOwned.
 func WorktreeAdmin(worktreePath string) (string, error) {
+	if fi, err := os.Lstat(worktreePath); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%s is a symlink or unreadable: %w", worktreePath, errors.Join(ErrWorktreeNotOwned, err))
+	}
 	dotgit := filepath.Join(worktreePath, ".git")
 	data, err := os.ReadFile(dotgit)
 	if err != nil {
@@ -208,6 +222,11 @@ func WorktreeAdmin(worktreePath string) (string, error) {
 	backPath, err := resolveFrom(admin, strings.TrimSpace(string(back)))
 	if err != nil {
 		return "", err
+	}
+	// A back-pointer to a path that no longer exists is stale (the idea dir
+	// was moved); `git worktree prune` treats it the same way.
+	if _, err := os.Stat(backPath); errors.Is(err, os.ErrNotExist) {
+		return admin, nil
 	}
 	want, err := filepath.EvalSymlinks(dotgit)
 	if err != nil {

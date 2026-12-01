@@ -334,3 +334,30 @@ func gitdirOf(t *testing.T, wt string) string {
 	}
 	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), "gitdir:"))
 }
+
+func TestRenameIdea_RebuildsWorktreeWithCollidingLeaf(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, dir := newTestStore(t)
+	_, slugB, canonical, wtA, wtB := siblingWorktrees(t, s, dir, "x")
+	if filepath.Base(gitdirOf(t, wtB)) == "x" {
+		t.Fatal("fixture: B admin must differ from leaf")
+	}
+	if out, err := exec.Command("git", "-C", wtB, "checkout", "-b", "b-branch").CombinedOutput(); err != nil {
+		t.Fatalf("checkout: %s: %v", out, err)
+	}
+
+	res, err := s.RenameIdea(ctx, slugB, "renamed-b")
+	if err != nil {
+		t.Fatalf("RenameIdea: %v", err)
+	}
+	if res.WorktreesRebuilt != 1 {
+		t.Errorf("WorktreesRebuilt = %d, want 1", res.WorktreesRebuilt)
+	}
+	requireGitStatusOK(t, filepath.Join(s.ideaDir("renamed-b"), reposDir, "x"))
+	requireGitStatusOK(t, wtA)
+	wantA, _ := filepath.EvalSymlinks(filepath.Join(canonical, ".git", "worktrees", "x"))
+	if got, _ := filepath.EvalSymlinks(gitdirOf(t, wtA)); got != wantA {
+		t.Errorf("A admin = %q, want %q", got, wantA)
+	}
+}
