@@ -162,16 +162,17 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 					slog.String("worktree", e.Name()))
 				dirty = append(dirty, e.Name())
 			}
+			if err := repo.RemoveWorktree(ctx, wt, true); err != nil {
+				slog.Warn("rename: skipping rebuild (worktree removal failed)",
+					slog.String("worktree", e.Name()),
+					slog.String("err", err.Error()))
+				continue
+			}
 			rebuilds = append(rebuilds, wtRebuild{
 				Name:      e.Name(),
 				Canonical: canonical,
 				Branch:    status.Branch,
 			})
-			if err := repo.RemoveWorktree(ctx, wt, true); err != nil {
-				slog.Warn("rename: removing worktree before move",
-					slog.String("worktree", e.Name()),
-					slog.String("err", err.Error()))
-			}
 		}
 	}
 

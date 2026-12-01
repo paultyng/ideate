@@ -142,16 +142,15 @@ func (iw *ideaWatcher) seedWorktreeWatches(slug string) {
 	}
 }
 
-// AddWorktree begins watching the canonical-side admin dir for the named
-// worktree so HEAD changes (branch switches, ref updates) emit repo:changed.
+// AddWorktree begins watching the admin dir named by the worktree's .git file
+// for the named worktree so HEAD changes (branch switches, ref updates) emit repo:changed.
 // Safe to call from outside the watcher goroutine.
 func (iw *ideaWatcher) AddWorktree(slug, name string) error {
 	wt := filepath.Join(iw.rootDir, slug, "repos", name)
-	canonical, err := repo.Canonical(context.Background(), wt)
+	adminDir, err := repo.WorktreeAdmin(wt)
 	if err != nil {
-		return fmt.Errorf("resolving canonical: %w", err)
+		return fmt.Errorf("resolving worktree admin dir: %w", err)
 	}
-	adminDir := repo.WorktreeAdminDir(canonical, name)
 	abs, err := filepath.Abs(adminDir)
 	if err != nil {
 		return fmt.Errorf("absolute admin dir: %w", err)

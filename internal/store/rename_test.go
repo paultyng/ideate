@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/paultyng/ideate/internal/model"
+	"github.com/paultyng/ideate/internal/repo"
 )
 
 func TestRenameIdea_BasicAndWorkingDirRewrite(t *testing.T) {
@@ -204,5 +205,159 @@ func TestRenameIdea_RebuildsWorktrees(t *testing.T) {
 	out, err := exec.CommandContext(ctx, "git", "-C", wt, "rev-parse", "HEAD").CombinedOutput()
 	if err != nil {
 		t.Fatalf("git rev-parse in repaired worktree: %s: %v", strings.TrimSpace(string(out)), err)
+	}
+}
+
+// siblingWorktrees links two ideas to one canonical with real `git worktree
+// add`, bypassing LinkRepo's disambiguation: A at <ideaA>/repos/x (admin x),
+// B at <ideaB>/repos/<bName> (admin <bName> or git's next free name).
+func siblingWorktrees(t *testing.T, s *FSStore, dir, bName string) (slugA, slugB, canonical, wtA, wtB string) {
+	t.Helper()
+	ctx := context.Background()
+	ideaA := &model.Idea{Name: "Idea A", Status: model.StatusActive}
+	ideaB := &model.Idea{Name: "Idea B", Status: model.StatusActive}
+	for _, i := range []*model.Idea{ideaA, ideaB} {
+		if err := s.Create(ctx, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canonical = filepath.Join(dir, "canonical")
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, canonical, "")
+	wtA = filepath.Join(s.ideaDir(ideaA.Slug), reposDir, "x")
+	wtB = filepath.Join(s.ideaDir(ideaB.Slug), reposDir, bName)
+	for _, wt := range []string{wtA, wtB} {
+		out, err := exec.Command("git", "-C", canonical, "worktree", "add", "--detach", wt).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git worktree add %s: %s: %v", wt, out, err)
+		}
+	}
+	return ideaA.Slug, ideaB.Slug, canonical, wtA, wtB
+}
+
+func requireGitStatusOK(t *testing.T, wt string) {
+	t.Helper()
+	if out, err := exec.Command("git", "-C", wt, "status").CombinedOutput(); err != nil {
+		t.Errorf("git status in %s: %s: %v", wt, out, err)
+	}
+}
+
+func TestUnlinkRepoAndDelete_LeaveSiblingAdminIntact(t *testing.T) {
+	t.Parallel()
+	for _, op := range []string{"unlink", "delete"} {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			s, dir := newTestStore(t)
+			_, slugB, canonical, wtA, wtB := siblingWorktrees(t, s, dir, "x")
+			adminA := filepath.Join(canonical, ".git", "worktrees", "x")
+			if base := filepath.Base(gitdirOf(t, wtB)); base == "x" {
+				t.Fatalf("fixture: B admin = %q, want a name other than x", base)
+			}
+
+			var err error
+			if op == "unlink" {
+				err = s.UnlinkRepo(ctx, slugB, "x", false)
+			} else {
+				err = s.Delete(ctx, slugB, true)
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", op, err)
+			}
+			if _, err := os.Stat(adminA); err != nil {
+				t.Errorf("A's admin dir should survive: %v", err)
+			}
+			requireGitStatusOK(t, wtA)
+			if _, err := os.Stat(wtB); !os.IsNotExist(err) {
+				t.Errorf("B worktree should be gone; stat err = %v", err)
+			}
+		})
+	}
+}
+
+func TestRenameIdea_SkipsRebuildWhenWorktreeNotOwned(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, dir := newTestStore(t)
+	_, slugB, canonical, wtA, wtB := siblingWorktrees(t, s, dir, "y")
+	adminA := filepath.Join(canonical, ".git", "worktrees", "x")
+	adminY := filepath.Join(canonical, ".git", "worktrees", "y")
+
+	// Point B at A's admin dir and drop B's own admin, so B is an unowned,
+	// populated dir.
+	if err := os.WriteFile(filepath.Join(wtB, ".git"), []byte("gitdir: "+adminA+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(adminY); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(wtB, "keep.txt")
+	if err := os.WriteFile(marker, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitdirBefore, err := os.ReadFile(filepath.Join(adminA, "gitdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ReadStatus(ctx, wtB); err != nil {
+		t.Fatalf("fixture: ReadStatus must succeed so rename reaches RemoveWorktree: %v", err)
+	}
+
+	if _, err := s.RenameIdea(ctx, slugB, "renamed-b"); err != nil {
+		t.Fatalf("RenameIdea: %v", err)
+	}
+
+	requireGitStatusOK(t, wtA)
+	gitdirAfter, err := os.ReadFile(filepath.Join(adminA, "gitdir"))
+	if err != nil || string(gitdirAfter) != string(gitdirBefore) {
+		t.Errorf("A's admin gitdir changed: %q -> %q (%v)", gitdirBefore, gitdirAfter, err)
+	}
+	newB := filepath.Join(s.ideaDir("renamed-b"), reposDir, "y")
+	if got := gitdirOf(t, newB); got != adminA {
+		t.Errorf("B .git = %q, want unchanged %q", got, adminA)
+	}
+	if data, err := os.ReadFile(filepath.Join(newB, "keep.txt")); err != nil || string(data) != "mine" {
+		t.Errorf("B's files should be untouched: %q, %v", data, err)
+	}
+	if _, err := os.Stat(adminY); !os.IsNotExist(err) {
+		t.Errorf("no worktree should be rebuilt; stat err = %v", err)
+	}
+}
+
+func gitdirOf(t *testing.T, wt string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(wt, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), "gitdir:"))
+}
+
+func TestRenameIdea_RebuildsWorktreeWithCollidingLeaf(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, dir := newTestStore(t)
+	_, slugB, canonical, wtA, wtB := siblingWorktrees(t, s, dir, "x")
+	if filepath.Base(gitdirOf(t, wtB)) == "x" {
+		t.Fatal("fixture: B admin must differ from leaf")
+	}
+	if out, err := exec.Command("git", "-C", wtB, "checkout", "-b", "b-branch").CombinedOutput(); err != nil {
+		t.Fatalf("checkout: %s: %v", out, err)
+	}
+
+	res, err := s.RenameIdea(ctx, slugB, "renamed-b")
+	if err != nil {
+		t.Fatalf("RenameIdea: %v", err)
+	}
+	if res.WorktreesRebuilt != 1 {
+		t.Errorf("WorktreesRebuilt = %d, want 1", res.WorktreesRebuilt)
+	}
+	requireGitStatusOK(t, filepath.Join(s.ideaDir("renamed-b"), reposDir, "x"))
+	requireGitStatusOK(t, wtA)
+	wantA, _ := filepath.EvalSymlinks(filepath.Join(canonical, ".git", "worktrees", "x"))
+	if got, _ := filepath.EvalSymlinks(gitdirOf(t, wtA)); got != wantA {
+		t.Errorf("A admin = %q, want %q", got, wantA)
 	}
 }
