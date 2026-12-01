@@ -20,7 +20,7 @@ export function initTermDebug(): Promise<void> {
   if (initPromise) return initPromise
   initPromise = (async () => {
     try {
-      const mod = await import('../wailsjs/go/app/App')
+      const mod = await import('../lib/backend')
       const fn = (mod as Record<string, unknown>)['IsTermDebugEnabled'] as
         | (() => Promise<boolean>)
         | undefined

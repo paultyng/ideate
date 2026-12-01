@@ -122,7 +122,7 @@ export default function GlobalSessionBar() {
       try {
         // Dynamic import: ListActiveSessions binding may not exist on older
         // dev-server bundles between Wails regen cycles.
-        const mod = await import('../wailsjs/go/app/App')
+        const mod = await import('../lib/backend')
         const fn = (mod as Record<string, unknown>)['ListActiveSessions'] as (() => Promise<ActiveSession[]>) | undefined
         if (!fn) return
         const list = await fn()

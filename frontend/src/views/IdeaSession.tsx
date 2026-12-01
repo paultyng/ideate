@@ -4,7 +4,7 @@ import { Square, Play, CircleHelp } from 'lucide-react'
 import { EventsOn } from '../wailsjs/runtime/runtime'
 import TerminalPanel from '../components/TerminalPanel'
 import TopbarActions from '../components/TopbarActions'
-import { GetRunningIdeaSession, ListIdeaSessions } from '../wailsjs/go/app/App'
+import { GetRunningIdeaSession, ListIdeaSessions } from '../lib/backend'
 
 interface SessionStatus {
   status: 'running' | 'exited' | 'stopped' | ''
@@ -23,7 +23,7 @@ interface AgentSession {
 }
 
 async function callBinding(method: string, ...args: unknown[]) {
-  const mod = await import('../wailsjs/go/app/App')
+  const mod = await import('../lib/backend')
   const fn = (mod as Record<string, unknown>)[method] as (...a: unknown[]) => Promise<unknown>
   if (!fn) throw new Error(`Binding ${method} not available`)
   return await fn(...args)

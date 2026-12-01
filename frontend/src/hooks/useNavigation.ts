@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { EventsOn } from '../wailsjs/runtime/runtime'
-import { GetLaunchConfig } from '../wailsjs/go/app/App'
+import { GetLaunchConfig } from '../lib/backend'
 
 interface NavigateEvent {
   view: string

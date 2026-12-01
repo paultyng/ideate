@@ -20,8 +20,8 @@
 
 import { useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ResumeIdeaSession } from '../wailsjs/go/app/App'
-import type { model } from '../wailsjs/go/models'
+import { ResumeIdeaSession } from '../lib/backend'
+import type { model } from '../lib/types'
 
 // Minimal sessions shape: running + dormant for resume targets, plus the
 // most-recent terminated entry so the resolver can decide whether an

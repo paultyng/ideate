@@ -7,7 +7,7 @@ import '@milkdown/crepe/theme/frame-dark.css'
 import { splitFrontmatter } from '../lib/frontmatter'
 import { handleLink } from '../lib/deeplink'
 import { classify, openExternal, gitHubBlobURL } from '../lib/links'
-import type { store } from '../wailsjs/go/models'
+import type { store } from '../lib/types'
 
 interface Props {
   content: string

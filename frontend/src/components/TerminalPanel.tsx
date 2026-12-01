@@ -25,7 +25,7 @@ function base64ToUint8Array(base64: string): Uint8Array {
 
 async function callBinding(method: string, ...args: unknown[]) {
   try {
-    const mod = await import('../wailsjs/go/app/App')
+    const mod = await import('../lib/backend')
     const fn = (mod as Record<string, unknown>)[method] as (...a: unknown[]) => Promise<unknown>
     if (fn) return await fn(...args)
   } catch {

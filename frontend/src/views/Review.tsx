@@ -10,7 +10,7 @@ import {
   GetReview,
   SaveReviewDraft,
   SubmitDiffReview,
-} from '../wailsjs/go/app/App'
+} from '../lib/backend'
 import FileTree from '../components/FileTree'
 import DiffPanel, { DiffModeEnum, SplitSide } from '../components/DiffPanel'
 import ResizeHandle from '../components/ResizeHandle'

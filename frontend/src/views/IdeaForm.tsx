@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CreateIdea } from '../wailsjs/go/app/App'
+import { CreateIdea } from '../lib/backend'
 import { useDirtyGuard } from '../hooks/useDirtyGuard'
 
 const STATUSES = ['active', 'paused', 'archived'] as const

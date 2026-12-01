@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
-import { GetHistory } from '../wailsjs/go/app/App'
-import { model } from '../wailsjs/go/models'
+import { GetHistory } from '../lib/backend'
+import { model } from '../lib/types'
 
 interface Props {
   slug: string

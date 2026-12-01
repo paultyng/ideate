@@ -22,7 +22,7 @@ export default function useSleepState(): {
     let cancelled = false
     const refresh = async () => {
       try {
-        const mod = await import('../wailsjs/go/app/App')
+        const mod = await import('../lib/backend')
         const fn = (mod as Record<string, unknown>)['GetSleepState'] as
           | (() => Promise<SleepState>)
           | undefined
@@ -50,7 +50,7 @@ export default function useSleepState(): {
     setState((s) => ({ ...s, enabled }))
     void (async () => {
       try {
-        const mod = await import('../wailsjs/go/app/App')
+        const mod = await import('../lib/backend')
         const fn = (mod as Record<string, unknown>)['SetSleepEnabled'] as
           | ((v: boolean) => Promise<void>)
           | undefined

@@ -53,7 +53,7 @@ export default function PendingReviewsBar() {
       try {
         // Dynamic import so older bundles missing the binding don't crash
         // the footer's alerts zone (matches GlobalSessionBar's pattern).
-        const mod = await import('../wailsjs/go/app/App')
+        const mod = await import('../lib/backend')
         const fn = (mod as Record<string, unknown>)['ListPendingReviews'] as
           | (() => Promise<PendingReviewSummary[]>)
           | undefined

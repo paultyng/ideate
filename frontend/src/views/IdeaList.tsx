@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ListIdeas, ListSessionSummaries } from '../wailsjs/go/app/App'
+import { ListIdeas, ListSessionSummaries } from '../lib/backend'
 import { EventsOn } from '../wailsjs/runtime/runtime'
-import { model, store } from '../wailsjs/go/models'
+import { model, store } from '../lib/types'
 import IdeaCard from '../components/IdeaCard'
 
 function sortByDate(ideas: model.Idea[]): model.Idea[] {
