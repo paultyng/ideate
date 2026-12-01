@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, ReactNode, useMemo, useRef } from 're
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { DiffFile } from '@git-diff-view/core'
-import { Quit } from '../wailsjs/runtime/runtime'
+import { Quit } from '../lib/platform'
 import {
   CancelReview,
   GetLaunchConfig,

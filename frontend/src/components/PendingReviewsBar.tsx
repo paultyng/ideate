@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { FileDiff, FileText } from 'lucide-react'
-import { EventsOn } from '../wailsjs/runtime/runtime'
+import { subscribe } from '../lib/events'
 
 interface PendingReviewSummary {
   id: string
@@ -66,7 +66,7 @@ export default function PendingReviewsBar() {
       }
     }
     refresh()
-    const cancelReviewChanged = EventsOn('review:changed', () => { refresh() })
+    const cancelReviewChanged = subscribe('review:changed', () => { refresh() })
     const id = setInterval(refresh, REFRESH_INTERVAL_MS)
     const tick = setInterval(() => setNow(Date.now()), 30_000)
     return () => {

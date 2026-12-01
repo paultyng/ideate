@@ -12,7 +12,7 @@
 // 'error' + 'unhandledrejection' coverage, plus all five console
 // levels with safe stringification and a per-second rate cap.
 
-import * as wailsRuntime from '../wailsjs/runtime/runtime'
+import * as wailsRuntime from './platform'
 
 // Per-second cap on forwarded lines — protects the UI thread from a
 // tight console.log loop turning into a flood of synchronous

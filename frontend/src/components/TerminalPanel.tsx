@@ -4,7 +4,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { WebLinksAddon } from '@xterm/addon-web-links'
-import { EventsOn } from '../wailsjs/runtime/runtime'
+import { sessionStream } from '../lib/events'
 import { handleLink } from '../lib/deeplink'
 import { capturePty } from '../lib/ptyCapture'
 import { termDebug } from '../lib/termDebug'
@@ -231,14 +231,15 @@ export default function TerminalPanel({ sessionId }: TerminalPanelProps) {
         pending.push(chunk)
       }
     }
-    const cancelOutput = EventsOn(`session:${sessionId}:output`, (data: string) => {
+    const stream = sessionStream(sessionId)
+    stream.onOutput((data) => {
       const bytes = base64ToUint8Array(data)
       writeOrBuffer(bytes)
       capturePty(sessionId, bytes)
     })
 
     // Session status events
-    const cancelStatus = EventsOn(`session:${sessionId}:status`, (info: { status: string; exitCode?: number }) => {
+    stream.onStatus((info) => {
       termDebug('status', sessionId, info)
       if (info.status === 'exited') {
         terminal.write(`\r\n\x1b[90m[Session exited with code ${info.exitCode ?? 0}]\x1b[0m\r\n`)
@@ -301,8 +302,7 @@ export default function TerminalPanel({ sessionId }: TerminalPanelProps) {
       cancelAnimationFrame(refitRaf)
       containerRef.current?.removeEventListener('focusin', onFocusIn)
       containerRef.current?.removeEventListener('focusout', onFocusOut)
-      cancelOutput()
-      cancelStatus()
+      stream.close()
       resizeObserver.disconnect()
       terminal.dispose()
       terminalRef.current = null

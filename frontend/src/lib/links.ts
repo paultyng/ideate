@@ -12,7 +12,7 @@
 // Scheme allow-list is enforced inside openExternal so a `javascript:` href in
 // rendered markdown can't reach BrowserOpenURL.
 
-import { BrowserOpenURL } from '../wailsjs/runtime/runtime'
+import { BrowserOpenURL } from './platform'
 import type { store } from '../lib/types'
 
 export type Classified =

@@ -4,7 +4,7 @@ import {
   GetRunningRootSession,
   ListAgentTypes,
 } from '../lib/backend'
-import { EventsOn } from '../wailsjs/runtime/runtime'
+import { subscribe, sessionStream } from '../lib/events'
 
 // OrchestratorMode controls where the orchestrator's TerminalPanel renders.
 // 'drawer'     — pinned to the top pushdown drawer area.
@@ -70,7 +70,7 @@ export function OrchestratorProvider({ children }: { children: ReactNode }) {
         .catch(() => undefined)
     }
     probe()
-    const cancelChanged = EventsOn('idea:changed', probe)
+    const cancelChanged = subscribe('idea:changed', probe)
     return () => {
       cancelled = true
       cancelChanged()
@@ -83,13 +83,14 @@ export function OrchestratorProvider({ children }: { children: ReactNode }) {
   // gives the user no path back to a fresh runner choice.
   useEffect(() => {
     if (!uuid) return
-    const cancel = EventsOn(`session:${uuid}:status`, (info: { status?: string }) => {
+    const stream = sessionStream(uuid)
+    stream.onStatus((info) => {
       if (info?.status === 'exited' || info?.status === 'stopped') {
         setUUID(null)
         setError('')
       }
     })
-    return () => { cancel() }
+    return () => stream.close()
   }, [uuid])
 
   const start = useCallback(async () => {

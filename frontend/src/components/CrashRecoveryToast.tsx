@@ -1,16 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { X } from 'lucide-react'
-import { EventsOn } from '../wailsjs/runtime/runtime'
-
-interface RecoveredSession {
-  slug: string
-  ideaName: string
-  uuid: string
-  agentType: string
-  repoName?: string
-  reason: string
-}
+import { subscribe, type RecoveredSession } from '../lib/events'
 
 // CrashRecoveryToast listens for the one-shot session:recovery event the
 // backend emits after the auto-resume sweep on startup detected and
@@ -21,7 +12,7 @@ export default function CrashRecoveryToast() {
   const [recovered, setRecovered] = useState<RecoveredSession[] | null>(null)
 
   useEffect(() => {
-    const cancel = EventsOn('session:recovery', (sessions: RecoveredSession[]) => {
+    const cancel = subscribe('session:recovery', (sessions) => {
       if (sessions && sessions.length > 0) {
         setRecovered(sessions)
       }
