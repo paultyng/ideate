@@ -1,10 +1,5 @@
 import { useEffect, useState } from 'react'
-import { EventsOn } from '../wailsjs/runtime/runtime'
-
-export interface SleepState {
-  enabled: boolean
-  held: boolean
-}
+import { subscribe, type SleepState } from '../lib/events'
 
 // useSleepState mirrors the backend's sleep-inhibitor toggle. The
 // backend emits `sleep:state-changed` after every recompute (toggle
@@ -35,7 +30,7 @@ export default function useSleepState(): {
       }
     }
     refresh()
-    const cancelEvent = EventsOn('sleep:state-changed', (next: SleepState) => {
+    const cancelEvent = subscribe('sleep:state-changed', (next) => {
       if (!cancelled && next) setState(next)
     })
     return () => {

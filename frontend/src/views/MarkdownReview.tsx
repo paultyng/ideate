@@ -8,7 +8,7 @@ import type { Ctx } from '@milkdown/ctx'
 import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/frame-dark.css'
 
-import { Quit } from '../wailsjs/runtime/runtime'
+import { Quit } from '../lib/platform'
 import { CancelReview, SaveMarkdownReviewDraft, SubmitMarkdownReview } from '../lib/backend'
 import {
   criticMarkupPlugins,

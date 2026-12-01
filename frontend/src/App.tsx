@@ -4,7 +4,8 @@ import { Home, Notebook, Plus } from 'lucide-react'
 import { useWailsNavigation } from './hooks/useNavigation'
 import { useOrchestratorDrawer } from './hooks/useOrchestratorDrawer'
 import { handleLink } from './lib/deeplink'
-import { EventsOn, WindowIsFullscreen, WindowToggleMaximise } from './wailsjs/runtime/runtime'
+import { subscribe } from './lib/events'
+import { WindowIsFullscreen, WindowToggleMaximise } from './lib/platform'
 import IdeaList from './views/IdeaList'
 import IdeaDetail from './views/IdeaDetail'
 import IdeaForm from './views/IdeaForm'
@@ -31,7 +32,7 @@ import { TOPBAR_SLOT_ID } from './components/TopbarActions'
 function useOrchestratorNavBridge() {
   const navigate = useNavigate()
   useEffect(() => {
-    const cancel = EventsOn('orchestrator:navigate', (payload: { path?: string }) => {
+    const cancel = subscribe('orchestrator:navigate', (payload) => {
       if (payload?.path) navigate(payload.path)
     })
     return () => cancel()
@@ -45,7 +46,7 @@ function useOrchestratorNavBridge() {
 function useOSDeeplinkBridge(): void {
   const navigate = useNavigate()
   useEffect(() => {
-    const cancel = EventsOn('deeplink', (url: string) => {
+    const cancel = subscribe('deeplink', (url) => {
       if (url) handleLink(url, navigate)
     })
     return () => cancel()
@@ -61,7 +62,7 @@ function useIdeaRenamedRedirect(): void {
   const navigate = useNavigate()
   const location = useLocation()
   useEffect(() => {
-    const cancel = EventsOn('idea:renamed', (payload: { old_slug?: string; new_slug?: string }) => {
+    const cancel = subscribe('idea:renamed', (payload) => {
       if (!payload?.old_slug || !payload?.new_slug) return
       const prefix = `/idea/${payload.old_slug}`
       // Only rewrite when the slug is the path's *segment*, not a

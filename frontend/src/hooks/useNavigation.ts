@@ -1,12 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { EventsOn } from '../wailsjs/runtime/runtime'
+import { subscribe } from '../lib/events'
 import { GetLaunchConfig } from '../lib/backend'
-
-interface NavigateEvent {
-  view: string
-  params?: Record<string, string>
-}
 
 function buildNavigationPath(view: string, params: Record<string, string>): string {
   // Views with path params (not query params)
@@ -32,7 +27,7 @@ export function useWailsNavigation() {
     })
 
     // Listen for navigate events from IPC server (CLI subcommands)
-    const cancel = EventsOn('navigate', (event: NavigateEvent) => {
+    const cancel = subscribe('navigate', (event) => {
       const path = buildNavigationPath(event.view, event.params || {})
       navigate(path)
     })

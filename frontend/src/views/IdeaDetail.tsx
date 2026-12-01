@@ -8,7 +8,7 @@ import {
   ListIdeaSessions,
   ListPendingReviews,
 } from '../lib/backend'
-import { EventsOn } from '../wailsjs/runtime/runtime'
+import { subscribe } from '../lib/events'
 import { app, store, model } from '../lib/types'
 import HistoryPanel from '../components/HistoryPanel'
 import MarkdownViewer from '../components/MarkdownViewer'
@@ -133,13 +133,13 @@ export default function IdeaDetail() {
     refreshSessions()
     refreshPendingReviews()
 
-    const cancelChanged = EventsOn('idea:changed', (payload: { slug: string }) => {
+    const cancelChanged = subscribe('idea:changed', (payload) => {
       if (payload?.slug === slug) {
         load(false)
         refreshSessions()
       }
     })
-    const cancelRepo = EventsOn('repo:changed', (payload: { slug: string }) => {
+    const cancelRepo = subscribe('repo:changed', (payload) => {
       if (payload?.slug === slug) {
         ListRepos(slug)
           .then((list) => setRepos(list || []))
@@ -148,8 +148,8 @@ export default function IdeaDetail() {
     })
     // Recompute the pending-review file set on review status writes
     // so the dot appears/disappears immediately on submit/cancel.
-    const cancelReviewCreated = EventsOn('review:created', refreshPendingReviews)
-    const cancelReviewChanged = EventsOn('review:changed', refreshPendingReviews)
+    const cancelReviewCreated = subscribe('review:created', refreshPendingReviews)
+    const cancelReviewChanged = subscribe('review:changed', refreshPendingReviews)
 
     // Session writes now fire idea:changed via the fsnotify watcher (see
     // internal/app/watcher.go), which the listener above already routes

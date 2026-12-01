@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ListIdeas, ListSessionSummaries } from '../lib/backend'
-import { EventsOn } from '../wailsjs/runtime/runtime'
+import { subscribe } from '../lib/events'
 import { model, store } from '../lib/types'
 import IdeaCard from '../components/IdeaCard'
 
@@ -42,7 +42,7 @@ export default function IdeaList() {
     const sessionInterval = setInterval(refreshSummaries, 10000)
 
     // Live-reload the list when any idea changes on disk.
-    const cancelChanged = EventsOn('idea:changed', () => {
+    const cancelChanged = subscribe('idea:changed', () => {
       refreshIdeas()
       refreshSummaries()
     })

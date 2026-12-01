@@ -1,14 +1,6 @@
 import { useEffect, useState } from 'react'
-import { EventsOn } from '../wailsjs/runtime/runtime'
+import { subscribe, type BusySession } from '../lib/events'
 import { ForceQuit } from '../lib/backend'
-
-interface BusySession {
-  slug: string
-  ideaName: string
-  uuid: string
-  agentType: string
-  activity: string
-}
 
 // CloseGuardDialog renders a modal when the backend blocks an app close
 // because one or more sessions are non-idle. The user picks "Stop & Quit"
@@ -17,7 +9,7 @@ export default function CloseGuardDialog() {
   const [busy, setBusy] = useState<BusySession[] | null>(null)
 
   useEffect(() => {
-    const cancel = EventsOn('app:close-blocked', (sessions: BusySession[]) => {
+    const cancel = subscribe('app:close-blocked', (sessions) => {
       if (sessions && sessions.length > 0) {
         setBusy(sessions)
       }

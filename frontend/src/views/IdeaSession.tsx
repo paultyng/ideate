@@ -1,15 +1,10 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Square, Play, CircleHelp } from 'lucide-react'
-import { EventsOn } from '../wailsjs/runtime/runtime'
+import { sessionStream, type SessionStatus } from '../lib/events'
 import TerminalPanel from '../components/TerminalPanel'
 import TopbarActions from '../components/TopbarActions'
 import { GetRunningIdeaSession, ListIdeaSessions } from '../lib/backend'
-
-interface SessionStatus {
-  status: 'running' | 'exited' | 'stopped' | ''
-  exitCode?: number
-}
 
 interface AgentSession {
   uuid: string
@@ -133,10 +128,9 @@ export default function IdeaSession() {
   // Listen for session status.
   useEffect(() => {
     if (!activeSessionId) return
-    const cancel = EventsOn(`session:${activeSessionId}:status`, (info: SessionStatus) => {
-      setSessionStatus(info)
-    })
-    return () => { cancel() }
+    const stream = sessionStream(activeSessionId)
+    stream.onStatus(setSessionStatus)
+    return () => stream.close()
   }, [activeSessionId])
 
   // When the running session terminates (exit / stop / crash), swap

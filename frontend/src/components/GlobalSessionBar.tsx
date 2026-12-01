@@ -3,7 +3,7 @@ import { useNavigate, useLocation, matchPath } from 'react-router-dom'
 import SessionStatusIcon from './SessionStatusIcon'
 import IdeaStatusIcon from './IdeaStatusIcon'
 import { useMRU } from '../contexts/MRUContext'
-import { EventsOn } from '../wailsjs/runtime/runtime'
+import { subscribe } from '../lib/events'
 
 interface ActiveSession {
   slug: string
@@ -136,7 +136,7 @@ export default function GlobalSessionBar() {
     // Watcher pushes `idea:changed` whenever a session record is written
     // (status flips, activity changes). Keep a coarse backstop in case
     // the watcher misses an event on a flaky filesystem.
-    const cancelChanged = EventsOn('idea:changed', () => { refresh() })
+    const cancelChanged = subscribe('idea:changed', () => { refresh() })
     const id = setInterval(refresh, 5000)
     return () => {
       cancelled = true
