@@ -98,3 +98,20 @@ func DefaultClaudeProjectsDir() string {
 	}
 	return filepath.Join(home, ".claude", "projects")
 }
+
+// DefaultClaudeConfigFile returns the path of Claude Code's user config file
+// (~/.claude.json), which holds per-project trust state. Respects
+// IDEATE_CLAUDE_CONFIG_FILE for dev/test isolation.
+func DefaultClaudeConfigFile() string {
+	if f := os.Getenv("IDEATE_CLAUDE_CONFIG_FILE"); f != "" {
+		return f
+	}
+	if dir, ok := isolatedDir("IDEATE_CLAUDE_CONFIG_FILE", "claude.json"); ok {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".claude.json")
+}
