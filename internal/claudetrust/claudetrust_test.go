@@ -324,6 +324,12 @@ func TestTrustConcurrentChangeGivesUp(t *testing.T) {
 	if !errors.Is(err, ErrConcurrentWrite) {
 		t.Fatalf("err = %v, want ErrConcurrentWrite", err)
 	}
+	if n != 3 {
+		t.Fatalf("attempts = %d, want 3", n)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(file), ".tmp-*")); len(left) != 0 {
+		t.Fatalf("temp files left: %v", left)
+	}
 	mustTrusted(t, file, "/r", false)
 }
 
@@ -368,5 +374,15 @@ func TestKeyResolvesSymlinks(t *testing.T) {
 	}
 	if _, err := Key(filepath.Join(real, "missing")); err == nil {
 		t.Fatal("expected error for missing path")
+	}
+}
+
+func TestTrustConfirmsAfterWrite(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "claude.json")
+	write(t, file, `{}`)
+	afterWrite = func() { write(t, file, `{}`) }
+	t.Cleanup(func() { afterWrite = nil })
+	if err := Trust(file, "/r"); err == nil {
+		t.Fatal("expected error when key is not trusted after write")
 	}
 }

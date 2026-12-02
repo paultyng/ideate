@@ -346,3 +346,23 @@ func TestLinkRepoTrust_DisabledWithEmptyConfigPath(t *testing.T) {
 		t.Fatalf("out = %+v", out)
 	}
 }
+
+func TestLinkRepoTrust_LinkFailureDoesNotTrust(t *testing.T) {
+	e := newLinkTrustEnv(t, `{}`)
+	decodeLink(t, e.linkSession(t, map[string]any{"path": e.repoDir, "name": "r", "trust_repo": true}))
+	before, _ := os.ReadFile(e.cfg)
+
+	other := t.TempDir()
+	initIntegrationRepo(t, other, "git@github.com:foo/baz.git")
+	res := e.linkSession(t, map[string]any{"path": other, "name": "r", "trust_repo": true})
+	if !res.IsError || strings.HasPrefix(resultText(t, res), "repo_untrusted") {
+		t.Fatalf("expected link failure, got %s", resultText(t, res))
+	}
+	if after, _ := os.ReadFile(e.cfg); string(after) != string(before) {
+		t.Fatalf("config changed after failed link: %s", after)
+	}
+	otherKey, _ := claudetrust.Key(other)
+	if ok, _ := claudetrust.IsTrusted(e.cfg, otherKey); ok {
+		t.Fatal("repo trusted despite failed link")
+	}
+}

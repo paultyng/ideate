@@ -27,6 +27,9 @@ var ErrConcurrentWrite = errors.New("claude config changed concurrently")
 // the compare-and-write.
 var beforeWrite func()
 
+// afterWrite is a test hook called after the rename, before confirmation.
+var afterWrite func()
+
 // Key returns the config key for a repo root: absolute, symlinks resolved.
 func Key(root string) (string, error) {
 	abs, err := filepath.Abs(root)
@@ -90,18 +93,28 @@ func Trust(file, key string) error {
 				return fmt.Errorf("writing backup: %w", err)
 			}
 		}
+		tmp, err := writeTemp(file, out, mode)
+		if err != nil {
+			return err
+		}
 		if beforeWrite != nil {
 			beforeWrite()
 		}
 		cur, _, err := readCurrent(file)
 		if err != nil {
+			_ = os.Remove(tmp)
 			return err
 		}
 		if !bytes.Equal(cur, b0) {
+			_ = os.Remove(tmp)
 			continue
 		}
-		if err := atomicfile.Write(file, out, mode); err != nil {
+		if err := os.Rename(tmp, file); err != nil {
+			_ = os.Remove(tmp)
 			return fmt.Errorf("writing %s: %w", file, err)
+		}
+		if afterWrite != nil {
+			afterWrite()
 		}
 		ok, err := IsTrusted(file, key)
 		if err != nil {
@@ -113,6 +126,35 @@ func Trust(file, key string) error {
 		return nil
 	}
 	return ErrConcurrentWrite
+}
+
+// writeTemp fully writes data to a synced temp file beside file, so the
+// final step is a rename.
+func writeTemp(file string, data []byte, mode fs.FileMode) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(file), ".tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("creating temp file: %w", err)
+	}
+	name := f.Name()
+	fail := func(err error) (string, error) {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", fmt.Errorf("writing temp file: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := f.Chmod(mode); err != nil {
+		return fail(err)
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", fmt.Errorf("closing temp file: %w", err)
+	}
+	return name, nil
 }
 
 // readCurrent returns the file bytes (nil if missing) and the mode to write with.
