@@ -2,7 +2,9 @@ import { test, expect } from '@playwright/test'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { stopAllRunningSessions, waitForAgentReady } from './ptyCapture'
-import { callBinding, emitEvent, evalTerminals, waitForTerminals } from './backend'
+import {
+  callBinding, delayBinding, emitEvent, evalTerminals, getBindingCalls, rejectBindingOnce, waitForTerminals,
+} from './backend'
 
 const ideasDir = process.env.TEST_IDEAS_DIR || ''
 
@@ -773,3 +775,48 @@ async function assertBarOrder(
     )
     .toEqual(expectedNames)
 }
+
+test.describe('Dashboard refresh', () => {
+  test.afterEach(async ({ page }) => {
+    await stopAllRunningSessions(page)
+  })
+
+  test('new idea with a session routes to the session while summaries are slow', async ({ page }) => {
+    await page.goto('/')
+    await expect(page.locator('.dashboard')).toBeVisible()
+    await delayBinding(page, 'ListSessionSummaries', 3000)
+
+    const name = `Slow Refresh ${Date.now()}`
+    const slug = await callBinding<string>(page, 'CreateIdea', name, 'active', '')
+    const { uuid } = await callBinding<{ uuid: string }>(page, 'StartIdeaSession', slug, 'testagent', false)
+
+    const card = page.locator('.idea-card', { hasText: name })
+    await expect(card).toBeVisible({ timeout: 10000 })
+    await card.click()
+    await expect(page).toHaveURL(new RegExp(`#/idea/${slug}/session/${uuid}$`), { timeout: 15000 })
+  })
+
+  test('failed summaries refresh keeps the prior session routing', async ({ page }) => {
+    const name = `Failed Refresh ${Date.now()}`
+    await page.goto('/')
+    const slug = await callBinding<string>(page, 'CreateIdea', name, 'active', '')
+    const { uuid } = await callBinding<{ uuid: string }>(page, 'StartIdeaSession', slug, 'testagent', false)
+
+    const card = page.locator('.idea-card', { hasText: name })
+    await expect(card).toBeVisible({ timeout: 10000 })
+    // Wait until the card carries its session (running chip) before breaking the refresh.
+    await expect.poll(
+      async () => (await callBinding<Array<{ slug: string }>>(page, 'ListSessionSummaries')).some((s) => s.slug === slug),
+    ).toBe(true)
+    await page.waitForTimeout(1500)
+
+    await rejectBindingOnce(page, 'ListSessionSummaries')
+    await emitEvent(page, 'idea:changed')
+    await expect.poll(async () => (await getBindingCalls(page, 'ListSessionSummaries')).length).toBe(1)
+    await page.waitForTimeout(500)
+
+    await expect(card).toBeVisible()
+    await card.click()
+    await expect(page).toHaveURL(new RegExp(`#/idea/${slug}/session/${uuid}$`), { timeout: 15000 })
+  })
+})
