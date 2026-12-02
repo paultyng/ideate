@@ -76,10 +76,11 @@ func (a *App) GetHistory(slug string) ([]model.HistoryEvent, error) {
 // Returns the resolved name.
 
 func (a *App) LinkRepo(slug, repoPath, branch, nameOverride string) (string, error) {
-	name, err := a.svc.LinkRepo(a.ctx, slug, repoPath, branch, nameOverride)
+	res, err := a.svc.LinkRepo(a.ctx, slug, repoPath, branch, nameOverride, false)
 	if err != nil {
 		return "", err
 	}
+	name := res.Name
 	if a.watcher != nil {
 		if addErr := a.watcher.AddWorktree(slug, name); addErr != nil {
 			slog.Warn("watcher: add worktree",

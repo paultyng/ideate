@@ -81,7 +81,7 @@ Single binary; subcommands talk to a running app via Unix socket.
 | `ideate review status <id>` | Print review record as JSON |
 | `ideate status` | Health check (is the app running?) |
 
-Session creation, repo linking, and idea import live in the UI; agents reach the same operations via MCP tools (`start_idea_session`, `link_repo*`, `create_idea`).
+Session creation, repo linking, and idea import live in the UI; agents reach the same operations via MCP tools (`start_idea_session`, `link_repo*`, `create_idea`). `link_repo*` refuses repos Claude Code does not trust until the user agrees and the call passes `trust_repo: true`.
 
 Run `ideate <command> --help` for full flag reference.
 

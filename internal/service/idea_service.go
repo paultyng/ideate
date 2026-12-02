@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/paultyng/ideate/internal/agent"
+	"github.com/paultyng/ideate/internal/claudetrust"
 	"github.com/paultyng/ideate/internal/model"
 	"github.com/paultyng/ideate/internal/repo"
 	"github.com/paultyng/ideate/internal/review"
@@ -49,12 +50,31 @@ var (
 type IdeaService struct {
 	store *store.FSStore
 	coord sessionCoordinator
+	// claudeConfigFile is Claude Code's config file, holding per-repo trust.
+	// Empty disables trust handling in LinkRepo.
+	claudeConfigFile string
 }
 
 // New constructs an IdeaService. coord may be nil for callers that
-// only use store-backed methods (e.g. tests).
-func New(s *store.FSStore, c sessionCoordinator) *IdeaService {
-	return &IdeaService{store: s, coord: c}
+// only use store-backed methods (e.g. tests). An empty claudeConfigFile
+// disables repo-trust handling: LinkRepo never reads or writes it.
+func New(s *store.FSStore, c sessionCoordinator, claudeConfigFile string) *IdeaService {
+	return &IdeaService{store: s, coord: c, claudeConfigFile: claudeConfigFile}
+}
+
+// ErrRepoUntrusted is returned by LinkRepo when Claude Code does not trust
+// the repo and the caller did not pass trust=true.
+type ErrRepoUntrusted struct{ Root string }
+
+func (e *ErrRepoUntrusted) Error() string { return "repo_untrusted: " + e.Root }
+
+// LinkResult is the outcome of LinkRepo. TrustErr is set when the link
+// succeeded but writing the trust flag failed.
+type LinkResult struct {
+	Name         string
+	Trusted      bool
+	TrustChanged bool
+	TrustErr     error
 }
 
 // List delegates to FSStore.List.
@@ -90,15 +110,45 @@ func (s *IdeaService) ResolveRepoPath(ctx context.Context, slug, repoPath string
 // LinkRepo establishes the per-idea worktree and auto-tracks the repository's
 // origin URL as a "repo" resource on the idea. The resource add is best-effort:
 // failures are logged but do not fail the operation.
-func (s *IdeaService) LinkRepo(ctx context.Context, slug, repoPath, branch, nameOverride string) (string, error) {
+//
+// Unless trust handling is disabled, the repo's Claude Code trust is checked
+// first: an untrusted repo returns *ErrRepoUntrusted without linking, unless
+// trust is true, in which case the repo is linked and then trusted.
+func (s *IdeaService) LinkRepo(ctx context.Context, slug, repoPath, branch, nameOverride string, trust bool) (LinkResult, error) {
 	// State gate: archived ideas refuse new work.
 	if idea, err := s.store.Get(ctx, slug); err == nil && idea.Status == model.StatusArchived {
-		return "", ErrIdeaArchived
+		return LinkResult{}, ErrIdeaArchived
+	}
+
+	res := LinkResult{Trusted: true}
+	var trustKey string
+	if s.claudeConfigFile != "" {
+		var err error
+		if trustKey, err = s.trustKey(ctx, repoPath); err != nil {
+			return LinkResult{}, err
+		}
+		trusted, err := claudetrust.IsTrusted(s.claudeConfigFile, trustKey)
+		if err != nil {
+			return LinkResult{}, fmt.Errorf("checking repo trust: %w", err)
+		}
+		if !trusted && !trust {
+			return LinkResult{}, &ErrRepoUntrusted{Root: trustKey}
+		}
+		res.Trusted = trusted
 	}
 
 	name, err := s.store.LinkRepo(ctx, slug, repoPath, branch, nameOverride)
 	if err != nil {
-		return "", err
+		return LinkResult{}, err
+	}
+	res.Name = name
+
+	if !res.Trusted {
+		if err := claudetrust.Trust(s.claudeConfigFile, trustKey); err != nil {
+			res.TrustErr = err
+		} else {
+			res.Trusted, res.TrustChanged = true, true
+		}
 	}
 
 	canonical, err := filepath.Abs(repoPath)
@@ -117,7 +167,27 @@ func (s *IdeaService) LinkRepo(ctx context.Context, slug, repoPath, branch, name
 		}
 	}
 
-	return name, nil
+	return res, nil
+}
+
+// trustKey returns the Claude config key for repoPath's canonical repository.
+func (s *IdeaService) trustKey(ctx context.Context, repoPath string) (string, error) {
+	abs, err := filepath.Abs(repoPath)
+	if err != nil {
+		return "", fmt.Errorf("resolving repo path: %w", err)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
+	root, err := repo.Canonical(ctx, abs)
+	if err != nil {
+		return "", fmt.Errorf("resolving repo root: %w", err)
+	}
+	key, err := claudetrust.Key(root)
+	if err != nil {
+		return "", fmt.Errorf("resolving repo root: %w", err)
+	}
+	return key, nil
 }
 
 // UnlinkRepo delegates to FSStore.UnlinkRepo.

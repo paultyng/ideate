@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -22,6 +23,10 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, "setting", env+":", err)
 			os.Exit(1)
 		}
+	}
+	if err := os.Setenv("IDEATE_CLAUDE_CONFIG_FILE", filepath.Join(root, "claude.json")); err != nil {
+		fmt.Fprintln(os.Stderr, "setting IDEATE_CLAUDE_CONFIG_FILE:", err)
+		os.Exit(1)
 	}
 	code := m.Run()
 	_ = os.RemoveAll(root)

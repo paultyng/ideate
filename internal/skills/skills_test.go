@@ -3,6 +3,7 @@ package skills
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -12,7 +13,7 @@ func TestNames_HasCanonicalBundle(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("expected at least one canonical skill")
 	}
-	want := []string{"summarize-ideas", "work-idea"}
+	want := []string{"summarize-ideas", "work-idea", "link-repo"}
 	got := map[string]bool{}
 	for _, n := range names {
 		got[n] = true
@@ -176,6 +177,19 @@ func TestReset_AllRewritesEverything(t *testing.T) {
 	for _, s := range List(dir) {
 		if s.Status != StatusUpToDate {
 			t.Errorf("%s: status = %q, want up-to-date", s.Name, s.Status)
+		}
+	}
+}
+
+func TestLinkRepoSkill_CarriesTrustRule(t *testing.T) {
+	t.Parallel()
+	data, err := canonicalFS.ReadFile("canonical/link-repo/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"repo_untrusted", "trust_repo: true", "explicit yes", "Never pass `trust_repo: true` pre-emptively"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("link-repo skill missing %q", want)
 		}
 	}
 }
