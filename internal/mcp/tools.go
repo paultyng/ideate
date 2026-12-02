@@ -17,6 +17,7 @@ import (
 	"github.com/paultyng/ideate/internal/agent/transcript/claudefmt"
 	"github.com/paultyng/ideate/internal/model"
 	"github.com/paultyng/ideate/internal/review"
+	"github.com/paultyng/ideate/internal/service"
 	"github.com/paultyng/ideate/internal/store"
 )
 
@@ -695,10 +696,41 @@ func linkRepoTool() mcp.Tool {
 					"type":        "string",
 					"description": "Override the auto-derived leaf name (use only on collisions).",
 				},
+				"trust_repo": trustRepoProperty,
 			},
 			Required: []string{"path"},
 		},
 	}
+}
+
+var trustRepoProperty = map[string]any{
+	"type":        "boolean",
+	"description": "Trust the whole repository in Claude Code. Pass true only after the user explicitly agreed to trusting this repo in response to a repo_untrusted error. Never pass it pre-emptively.",
+}
+
+// linkRepo links abs to slug, enforcing Claude Code repo trust, and renders
+// the shared link_repo / link_repo_by_slug result.
+func (m *Manager) linkRepo(ctx context.Context, request mcp.CallToolRequest, slug, abs string) (*mcp.CallToolResult, error) {
+	res, err := m.store.LinkRepo(ctx, slug, abs, request.GetString("branch", ""), request.GetString("name", ""), request.GetBool("trust_repo", false))
+	var untrusted *service.ErrRepoUntrusted
+	if errors.As(err, &untrusted) {
+		return mcp.NewToolResultError(fmt.Sprintf("%v\nNothing was linked. Ask the user whether to link and trust the whole repository %s, then call this tool again with trust_repo: true only if they explicitly say yes.", untrusted, untrusted.Root)), nil
+	}
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("linking repo: %v", err)), nil
+	}
+
+	m.emit(EventRepoChanged, map[string]any{"slug": slug, "name": res.Name})
+
+	out := map[string]any{"name": res.Name, "trusted": res.Trusted, "trust_changed": res.TrustChanged}
+	if res.TrustErr != nil {
+		out["trust_error"] = res.TrustErr.Error()
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("marshaling result: %v", err)), nil
+	}
+	return mcp.NewToolResultText(string(data)), nil
 }
 
 func listReposTool() mcp.Tool {
@@ -752,14 +784,7 @@ func (m *Manager) handleLinkRepo(sessionID string) server.ToolHandlerFunc {
 			return mcp.NewToolResultError(fmt.Sprintf("path %q is not a directory", path)), nil
 		}
 
-		name, err := m.store.LinkRepo(ctx, slug, abs, request.GetString("branch", ""), request.GetString("name", ""))
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("linking repo: %v", err)), nil
-		}
-
-		m.emit(EventRepoChanged, map[string]any{"slug": slug, "name": name})
-
-		return mcp.NewToolResultText(fmt.Sprintf("Linked repo as %q (worktree under <idea>/repos/%s)", name, name)), nil
+		return m.linkRepo(ctx, request, slug, abs)
 	}
 }
 
@@ -1492,10 +1517,11 @@ func linkRepoBySlugTool() mcp.Tool {
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
-				"slug":   map[string]any{"type": "string", "description": "Slug of the idea to link the repo to."},
-				"path":   map[string]any{"type": "string", "description": "Absolute path to the canonical repository on disk."},
-				"branch": map[string]any{"type": "string", "description": "Branch to check out (defaults to the per-idea default)."},
-				"name":   map[string]any{"type": "string", "description": "Override the auto-derived leaf name (use only on collisions)."},
+				"slug":       map[string]any{"type": "string", "description": "Slug of the idea to link the repo to."},
+				"path":       map[string]any{"type": "string", "description": "Absolute path to the canonical repository on disk."},
+				"branch":     map[string]any{"type": "string", "description": "Branch to check out (defaults to the per-idea default)."},
+				"name":       map[string]any{"type": "string", "description": "Override the auto-derived leaf name (use only on collisions)."},
+				"trust_repo": trustRepoProperty,
 			},
 			Required: []string{"slug", "path"},
 		},
@@ -1535,13 +1561,7 @@ func (m *Manager) handleLinkRepoBySlug(sessionID string) server.ToolHandlerFunc 
 			return mcp.NewToolResultError(fmt.Sprintf("path %q is not a directory", path)), nil
 		}
 
-		name, err := m.store.LinkRepo(ctx, slug, abs, request.GetString("branch", ""), request.GetString("name", ""))
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("linking repo: %v", err)), nil
-		}
-
-		m.emit(EventRepoChanged, map[string]any{"slug": slug, "name": name})
-		return mcp.NewToolResultText(fmt.Sprintf("Linked repo as %q on idea %s", name, slug)), nil
+		return m.linkRepo(ctx, request, slug, abs)
 	}
 }
 

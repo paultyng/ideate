@@ -49,7 +49,7 @@ func (r *countingRunner) Run(ctx context.Context, cfg agent.SessionConfig, out a
 func newResumeGuardApp(t *testing.T, gate chan struct{}) (*App, *countingRunner, string, string) {
 	t.Helper()
 	a, _ := newSessionTestApp(t)
-	a.mcpManager = ideateMCP.NewManager(a.store, nil, nil)
+	a.mcpManager = ideateMCP.NewManager(a.svc, nil, nil)
 
 	runner := &countingRunner{inner: &agent.TestAgentRunner{BinaryPath: buildGuardTestAgent(t)}, gate: gate}
 	a.coordinator.RegisterRunner("testagent", runner)

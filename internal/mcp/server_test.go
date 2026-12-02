@@ -14,6 +14,7 @@ import (
 	"github.com/paultyng/ideate/internal/model"
 	"github.com/paultyng/ideate/internal/pubsub"
 	"github.com/paultyng/ideate/internal/review"
+	"github.com/paultyng/ideate/internal/service"
 	"github.com/paultyng/ideate/internal/store"
 )
 
@@ -261,8 +262,8 @@ func (s *fakeStore) ResolveRepoPath(_ context.Context, slug, repoPath string) (s
 	return repoPath, nil
 }
 
-func (s *fakeStore) LinkRepo(_ context.Context, _, _, _, _ string) (string, error) {
-	return "", fmt.Errorf("LinkRepo not implemented in fakeStore")
+func (s *fakeStore) LinkRepo(_ context.Context, _, _, _, _ string, _ bool) (service.LinkResult, error) {
+	return service.LinkResult{}, fmt.Errorf("LinkRepo not implemented in fakeStore")
 }
 
 func (s *fakeStore) UnlinkRepo(_ context.Context, _, _ string, _ bool) error {

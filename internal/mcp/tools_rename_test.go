@@ -11,6 +11,7 @@ import (
 	"github.com/paultyng/ideate/internal/agent/transcript/claudefmt"
 	"github.com/paultyng/ideate/internal/model"
 	"github.com/paultyng/ideate/internal/pubsub"
+	"github.com/paultyng/ideate/internal/service"
 	"github.com/paultyng/ideate/internal/store"
 )
 
@@ -45,7 +46,7 @@ func setupRenameManager(t *testing.T) renameTestEnv {
 	}
 	s := store.NewFSStore(ideasDir, reviewsDir, "", "")
 	resolver := &fakeResolver{mapping: map[string]string{}}
-	m := NewManager(s, resolver, br)
+	m := NewManager(service.New(s, nil, ""), resolver, br)
 	m.SetClaudeProjectsDir(projectsDir)
 	return renameTestEnv{m: m, store: s, ideasDir: ideasDir, projectsDir: projectsDir, rec: rec}
 }

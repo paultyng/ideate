@@ -14,6 +14,7 @@ import (
 	"github.com/paultyng/ideate/internal/model"
 	"github.com/paultyng/ideate/internal/pubsub"
 	"github.com/paultyng/ideate/internal/review"
+	"github.com/paultyng/ideate/internal/service"
 	"github.com/paultyng/ideate/internal/store"
 	"github.com/paultyng/ideate/internal/version"
 )
@@ -31,7 +32,7 @@ type IdeaStore interface {
 	ResolveRepoPath(ctx context.Context, slug, repoPath string) (string, error)
 	Update(ctx context.Context, idea *model.Idea) error
 
-	LinkRepo(ctx context.Context, slug, repoPath, branch, nameOverride string) (string, error)
+	LinkRepo(ctx context.Context, slug, repoPath, branch, nameOverride string, trust bool) (service.LinkResult, error)
 	UnlinkRepo(ctx context.Context, slug, name string, force bool) error
 	ListRepos(ctx context.Context, slug string) ([]store.RepoLink, error)
 

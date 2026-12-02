@@ -29,7 +29,7 @@ func newSessionTestApp(t *testing.T) (*App, string) {
 	a := &App{
 		ctx:         context.Background(),
 		store:       s,
-		svc:         service.New(s, nil),
+		svc:         service.New(s, nil, ""),
 		coordinator: coord,
 		ideasDir:    ideasDir,
 	}

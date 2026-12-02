@@ -20,7 +20,7 @@ func newReviewTestApp(t *testing.T) (*App, *store.FSStore) {
 	ideasDir := t.TempDir()
 	reviewsDir := filepath.Join(t.TempDir(), "reviews")
 	s := store.NewFSStore(ideasDir, reviewsDir, "pt/", "")
-	return &App{ctx: context.Background(), store: s, svc: service.New(s, nil), ideasDir: ideasDir}, s
+	return &App{ctx: context.Background(), store: s, svc: service.New(s, nil, ""), ideasDir: ideasDir}, s
 }
 
 func TestShouldCancelStaleReview(t *testing.T) {

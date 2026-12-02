@@ -129,7 +129,7 @@ func New(config LaunchConfig) *App {
 	a := &App{
 		coordinator:   coord,
 		store:         st,
-		svc:           service.New(st, coord),
+		svc:           service.New(st, coord, ideatecfg.DefaultClaudeConfigFile()),
 		launchConfig:  config,
 		startTime:     time.Now(),
 		configDir:     configDir,

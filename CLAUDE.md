@@ -187,6 +187,8 @@ Orthogonal dimensions:
 
 New ideas are created with `status=paused`; first session start auto-flips to `active`. Unknown status values **read-repair to `active`** on parse (`internal/model/frontmatter.go`); no migration framework needed.
 
+Repo trust: `link_repo*` checks `projects[<canonical repo root>].hasTrustDialogAccepted` in the Claude config file (`config.DefaultClaudeConfigFile()`, env `IDEATE_CLAUDE_CONFIG_FILE`). Untrusted repos return `repo_untrusted: <root>` without linking; `trust_repo: true` (only after an explicit user yes) links then writes the flag via `internal/claudetrust`. Empty config path in `service.New` disables this.
+
 State gating: archived ideas refuse `link_repo*` and session start (new + resume) with `service.ErrIdeaArchived`. Cleanup ops — `unlink_repo*`, `add_resource*`, `delete_resource*`, `update_idea*` — work in any state. Archive means "no new work," not "frozen."
 
 **Phases are non-linear, optional, and unordered.** An idea can start/end in any phase, skip phases entirely, or only use one or two. Available phases: `research` · `design` · `triage` · `investigation` · `implementation` · `review` · `deploy` · `rollout` · `monitoring` · `cleanup` · `postmortem`.

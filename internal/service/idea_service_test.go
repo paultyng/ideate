@@ -33,7 +33,7 @@ func newTestService(t *testing.T) (*service.IdeaService, string) {
 	t.Helper()
 	dir := t.TempDir()
 	s := store.NewFSStore(dir, filepath.Join(dir, ".reviews"), "pt/", "")
-	return service.New(s, nil), dir
+	return service.New(s, nil, ""), dir
 }
 
 func TestList(t *testing.T) {
@@ -400,7 +400,7 @@ func newTestServiceWithCoord(t *testing.T, coord *stubCoord) (*service.IdeaServi
 	t.Helper()
 	dir := t.TempDir()
 	s := store.NewFSStore(dir, filepath.Join(dir, ".reviews"), "pt/", "")
-	return service.New(s, coord), dir
+	return service.New(s, coord, ""), dir
 }
 
 func TestService_Archive_HappyPath(t *testing.T) {
@@ -423,7 +423,7 @@ func TestService_Archive_HappyPath(t *testing.T) {
 	const originURL = "https://github.com/example/archive-test.git"
 	initTestRepoForService(t, repoDir, originURL)
 
-	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "archrepo"); err != nil {
+	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "archrepo", false); err != nil {
 		t.Fatalf("LinkRepo: %v", err)
 	}
 
@@ -484,7 +484,7 @@ func TestService_Archive_RefusesOnDirtyRepos(t *testing.T) {
 	repoDir := t.TempDir()
 	initTestRepoForService(t, repoDir, "https://github.com/example/dirty.git")
 
-	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "dirtyr"); err != nil {
+	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "dirtyr", false); err != nil {
 		t.Fatalf("LinkRepo: %v", err)
 	}
 
@@ -531,7 +531,7 @@ func TestService_Archive_ForceOverridesDirty(t *testing.T) {
 	repoDir := t.TempDir()
 	initTestRepoForService(t, repoDir, "https://github.com/example/forcedirty.git")
 
-	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "forcedirty"); err != nil {
+	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "forcedirty", false); err != nil {
 		t.Fatalf("LinkRepo: %v", err)
 	}
 
@@ -887,7 +887,7 @@ func TestService_Archive_RefusesAtomically(t *testing.T) {
 	// Link a clean repo so we can verify it is not unlinked.
 	repoDir := t.TempDir()
 	initTestRepoForService(t, repoDir, "https://github.com/example/atomic.git")
-	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "atomicrepo"); err != nil {
+	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "atomicrepo", false); err != nil {
 		t.Fatalf("LinkRepo: %v", err)
 	}
 
@@ -939,12 +939,12 @@ func TestLinkRepo_AutoAddsRepoResource(t *testing.T) {
 	const originURL = "https://github.com/example/myrepo.git"
 	initTestRepoForService(t, repoDir, originURL)
 
-	name, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "myrepo")
+	res, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "myrepo", false)
 	if err != nil {
 		t.Fatalf("LinkRepo: %v", err)
 	}
-	if name != "myrepo" {
-		t.Errorf("LinkRepo name = %q, want %q", name, "myrepo")
+	if res.Name != "myrepo" {
+		t.Errorf("LinkRepo name = %q, want %q", res.Name, "myrepo")
 	}
 
 	got, err := svc.Get(ctx, idea.Slug)
@@ -961,15 +961,15 @@ func TestLinkRepo_AutoAddsRepoResource(t *testing.T) {
 	if r.URL != originURL {
 		t.Errorf("resource URL = %q, want %q", r.URL, originURL)
 	}
-	if r.Label != name {
-		t.Errorf("resource Label = %q, want %q", r.Label, name)
+	if r.Label != res.Name {
+		t.Errorf("resource Label = %q, want %q", r.Label, res.Name)
 	}
 
 	// Unlink and re-link: the resource should still be exactly one (dedupe).
-	if err := svc.UnlinkRepo(ctx, idea.Slug, name, true); err != nil {
+	if err := svc.UnlinkRepo(ctx, idea.Slug, res.Name, true); err != nil {
 		t.Fatalf("UnlinkRepo: %v", err)
 	}
-	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "myrepo"); err != nil {
+	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "myrepo", false); err != nil {
 		t.Fatalf("LinkRepo (second): %v", err)
 	}
 	got2, err := svc.Get(ctx, idea.Slug)
@@ -1059,7 +1059,7 @@ func TestService_LinkRepo_RefusesOnArchived(t *testing.T) {
 	if err := svc.Create(ctx, idea); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	_, err := svc.LinkRepo(ctx, idea.Slug, t.TempDir(), "", "myrepo")
+	_, err := svc.LinkRepo(ctx, idea.Slug, t.TempDir(), "", "myrepo", false)
 	if !errors.Is(err, service.ErrIdeaArchived) {
 		t.Errorf("err = %v, want ErrIdeaArchived", err)
 	}

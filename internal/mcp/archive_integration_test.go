@@ -83,7 +83,7 @@ func TestIntegration_ArchiveIdea_HappyPath(t *testing.T) {
 			IdeaSlug: "", // filled after Create below
 		}},
 	}
-	svc := service.New(st, coord)
+	svc := service.New(st, coord, "")
 
 	// Seed the idea.
 	idea := &model.Idea{Name: "Archive Me", Status: model.StatusActive}
@@ -94,7 +94,7 @@ func TestIntegration_ArchiveIdea_HappyPath(t *testing.T) {
 	coord.sessions[0].IdeaSlug = idea.Slug
 
 	// Link the repo so Archive has a worktree to release.
-	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "myrepo"); err != nil {
+	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "myrepo", false); err != nil {
 		t.Fatalf("LinkRepo: %v", err)
 	}
 
