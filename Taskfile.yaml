@@ -59,6 +59,7 @@ tasks:
     env:
       IDEATE_CONFIG_DIR: "{{.ROOT_DIR}}/.ideate-dev"
       IDEATE_IDEAS_DIR: "{{.ROOT_DIR}}/.ideate-dev/ideas"
+      IDEATE_CLAUDE_CONFIG_FILE: "{{.ROOT_DIR}}/.ideate-dev/claude.json"
       IDEATE_HOOKS_PORT: "34118"
       IDEATE_LOG_DIR: "{{.ROOT_DIR}}/logs"
       IDEATE_CAPTURE_DIR: "{{.ROOT_DIR}}/.ideate-dev/captures"
@@ -375,7 +376,7 @@ tasks:
         # Wails dev on 34116, hooks on 34119 so test:ui can run alongside
         # both `task dev:user` (34115/34117) and `task dev` (34116/34118).
         TEST_CONFIG="$(mktemp -d)/ideate-test"
-        (cd cmd/ideate && IDEATE_CONFIG_DIR="$TEST_CONFIG" IDEATE_IDEAS_DIR="$TEST_CONFIG/ideas" IDEATE_HOOKS_PORT=34119 IDEATE_LOG_DIR="$TEST_CONFIG/logs" IDEATE_CLAUDE_PROJECTS_DIR="$TEST_CONFIG/claude-projects" TESTAGENT_AUTO_EXIT={{.TESTAGENT_AUTO_EXIT}} TESTAGENT_DELAY=50ms wails dev -tags dev -devserver localhost:34116) > "$LOG_FILE" 2>&1 &
+        (cd cmd/ideate && IDEATE_CONFIG_DIR="$TEST_CONFIG" IDEATE_IDEAS_DIR="$TEST_CONFIG/ideas" IDEATE_HOOKS_PORT=34119 IDEATE_LOG_DIR="$TEST_CONFIG/logs" IDEATE_CLAUDE_PROJECTS_DIR="$TEST_CONFIG/claude-projects" IDEATE_CLAUDE_CONFIG_FILE="$TEST_CONFIG/claude.json" TESTAGENT_AUTO_EXIT={{.TESTAGENT_AUTO_EXIT}} TESTAGENT_DELAY=50ms wails dev -tags dev -devserver localhost:34116) > "$LOG_FILE" 2>&1 &
         echo "wails dev started, waiting for server..."
 
         # Poll dev server (max 120s — CI first run is slow)

@@ -1,6 +1,9 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/paultyng/ideate/internal/agent"
+	"github.com/paultyng/ideate/internal/claudetrust"
 	"github.com/paultyng/ideate/internal/model"
 )
 
@@ -95,7 +100,7 @@ func TestIdeaGetter_IdeaRootFirst(t *testing.T) {
 	repos := filepath.Join(ideasDir, slug, "repos")
 	mkRepoEntry(t, repos, "a1", wt("/src/alpha", "a1"))
 	mkRepoEntry(t, repos, "a2", wt("/src/alpha", "a2"))
-	ic, err := newIdeaGetter(st, ideasDir)(slug)
+	ic, err := newIdeaGetter(st, ideasDir, "")(slug)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,5 +150,93 @@ func TestIdeaGetter_NormalWorktreeGroupsViaCommondir(t *testing.T) {
 	}
 	if got, want := primaries(t, repos), []string{"alpha"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// Not parallel: swaps the default slog logger.
+func TestIdeaGetter_WarnsOnUntrustedRepos(t *testing.T) {
+	a, ideasDir := newSessionTestApp(t)
+	idea := &model.Idea{Name: "Trust", Status: model.StatusActive}
+	if err := a.store.Create(a.ctx, idea); err != nil {
+		t.Fatal(err)
+	}
+	reposDir := filepath.Join(ideasDir, idea.Slug, "repos")
+
+	// trusted and untrusted repos, each with two worktrees (one warning per repo).
+	roots := map[string]string{}
+	for _, name := range []string{"trusted", "untrusted"} {
+		main := filepath.Join(t.TempDir(), name)
+		gitRun(t, filepath.Dir(main), "init", "-b", "main", main)
+		gitRun(t, main, "commit", "--allow-empty", "-m", "x")
+		for _, n := range []string{name, name + "-2"} {
+			gitRun(t, main, "worktree", "add", "-b", "b-"+n, filepath.Join(reposDir, n))
+		}
+		key, err := claudetrust.Key(main)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots[name] = key
+	}
+
+	cfg := filepath.Join(t.TempDir(), "claude.json")
+	if err := claudetrust.Trust(cfg, roots["trusted"]); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(cfg)
+
+	run := func(cfgPath string) (*agent.IdeaContext, []map[string]any) {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+		defer slog.SetDefault(prev)
+		ic, err := newIdeaGetter(a.store, ideasDir, cfgPath)(idea.Slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recs []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var rec map[string]any
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatal(err)
+			}
+			recs = append(recs, rec)
+		}
+		return ic, recs
+	}
+
+	ic, recs := run(cfg)
+	if len(ic.AddDirs) != 3 {
+		t.Fatalf("AddDirs = %v", ic.AddDirs)
+	}
+	if len(recs) != 1 || recs[0]["level"] != "WARN" ||
+		recs[0]["msg"] != "repo not trusted by Claude Code; session start will prompt" ||
+		recs[0]["root"] != roots["untrusted"] {
+		t.Fatalf("log records = %v", recs)
+	}
+	if after, _ := os.ReadFile(cfg); !bytes.Equal(before, after) {
+		t.Fatal("session start modified the config")
+	}
+
+	// Disabled: no records.
+	if _, recs := run(""); len(recs) != 0 {
+		t.Fatalf("records with empty config path: %v", recs)
+	}
+
+	// Malformed config: warning per repo, session start still works.
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ic, recs = run(bad)
+	if len(ic.AddDirs) != 3 || len(recs) != 2 {
+		t.Fatalf("AddDirs=%v records=%v", ic.AddDirs, recs)
+	}
+	for _, r := range recs {
+		if r["level"] != "WARN" || r["err"] == nil {
+			t.Fatalf("record = %v", r)
+		}
 	}
 }

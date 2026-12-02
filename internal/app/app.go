@@ -15,11 +15,13 @@ import (
 	"github.com/paultyng/ideate/internal/agent"
 	"github.com/paultyng/ideate/internal/agent/summarizer"
 	"github.com/paultyng/ideate/internal/claudecode"
+	"github.com/paultyng/ideate/internal/claudetrust"
 	ideatecfg "github.com/paultyng/ideate/internal/config"
 	"github.com/paultyng/ideate/internal/ipc"
 	ideateMCP "github.com/paultyng/ideate/internal/mcp"
 	"github.com/paultyng/ideate/internal/model"
 	"github.com/paultyng/ideate/internal/pubsub"
+	"github.com/paultyng/ideate/internal/repo"
 	"github.com/paultyng/ideate/internal/service"
 	"github.com/paultyng/ideate/internal/sleep"
 	"github.com/paultyng/ideate/internal/store"
@@ -138,7 +140,7 @@ func New(config LaunchConfig) *App {
 	}
 
 	// Register runners. ClaudeCodeRunner gets idea context via callback.
-	ideaGetter := newIdeaGetter(st, ideasDir)
+	ideaGetter := newIdeaGetter(st, ideasDir, ideatecfg.DefaultClaudeConfigFile())
 	// ConfigGetter re-reads config.json on every Run() so user edits
 	// (e.g. extra --add-dir paths) land on the next session start or
 	// resume without an app restart.
@@ -205,8 +207,10 @@ func runOKFMigration(st *store.FSStore) {
 // skill discovery picks up `.claude/skills/` committed inside each repo.
 // Repos are enumerated with plain file reads (no git) so session spawn
 // stays fast. A failure to read the dir must not block session start;
-// log + fall back to `[ideaDir]` only.
-func newIdeaGetter(st store.Store, ideasDir string) func(slug string) (*agent.IdeaContext, error) {
+// log + fall back to `[ideaDir]` only. With a non-empty claudeConfigFile,
+// each primary worktree's repo is checked (read-only) for Claude Code trust
+// and a warning is logged for untrusted ones.
+func newIdeaGetter(st store.Store, ideasDir, claudeConfigFile string) func(slug string) (*agent.IdeaContext, error) {
 	return func(slug string) (*agent.IdeaContext, error) {
 		idea, err := st.Get(context.Background(), slug)
 		if err != nil {
@@ -222,12 +226,47 @@ func newIdeaGetter(st store.Store, ideasDir string) func(slug string) (*agent.Id
 				slog.String("slug", slug),
 				slog.Any("err", err))
 		default:
-			addDirs = append(addDirs, primaryRepoDirs(filepath.Join(ideaDir, "repos"), entries)...)
+			primaries := primaryRepoDirs(filepath.Join(ideaDir, "repos"), entries)
+			warnUntrustedRepos(claudeConfigFile, slug, primaries)
+			addDirs = append(addDirs, primaries...)
 		}
 		return &agent.IdeaContext{
 			Idea:    *idea,
 			AddDirs: addDirs,
 		}, nil
+	}
+}
+
+// warnUntrustedRepos logs a warning for each worktree whose canonical repo
+// Claude Code does not trust (session start will show a trust prompt).
+// Read-only; a no-op when claudeConfigFile is empty.
+func warnUntrustedRepos(claudeConfigFile, slug string, worktrees []string) {
+	if claudeConfigFile == "" {
+		return
+	}
+	ctx := context.Background()
+	for _, dir := range worktrees {
+		root, err := repo.Canonical(ctx, dir)
+		if err != nil {
+			slog.Debug("idea getter: resolving repo root for trust check",
+				slog.String("slug", slug), slog.String("dir", dir), slog.Any("err", err))
+			continue
+		}
+		key, err := claudetrust.Key(root)
+		if err != nil {
+			slog.Debug("idea getter: resolving repo root for trust check",
+				slog.String("slug", slug), slog.String("dir", dir), slog.Any("err", err))
+			continue
+		}
+		trusted, err := claudetrust.IsTrusted(claudeConfigFile, key)
+		switch {
+		case err != nil:
+			slog.Warn("idea getter: reading Claude trust state failed",
+				slog.String("slug", slug), slog.String("root", key), slog.Any("err", err))
+		case !trusted:
+			slog.Warn("repo not trusted by Claude Code; session start will prompt",
+				slog.String("slug", slug), slog.String("root", key))
+		}
 	}
 }
 
