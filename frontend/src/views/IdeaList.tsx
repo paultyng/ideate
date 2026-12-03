@@ -22,29 +22,36 @@ export default function IdeaList() {
   const [showArchived, setShowArchived] = useState(false)
 
   useEffect(() => {
-    const refreshIdeas = () =>
-      ListIdeas()
-        .then((list) => setIdeas(list || []))
-        .catch(() => setIdeas([]))
-    const refreshSummaries = () =>
-      ListSessionSummaries()
-        .then((list) => {
-          const map: Record<string, store.IdeaSessionSummary> = {}
-          for (const s of list || []) map[s.slug] = s
-          setSessionSummaries(map)
-        })
-        .catch(() => setSessionSummaries({}))
-    // Cards route clicks from summaries; don't render them before both load.
-    Promise.all([refreshIdeas(), refreshSummaries()]).finally(() => setLoading(false))
+    // Ids order requests; a response older than the last committed one is dropped.
+    let issued = 0
+    let committed = 0
+    // Commits ideas and summaries together. A failed fetch keeps prior state.
+    const refresh = async () => {
+      const id = ++issued
+      try {
+        const [list, summaries] = await Promise.all([ListIdeas(), ListSessionSummaries()])
+        if (id < committed) return
+        committed = id
+        const map: Record<string, store.IdeaSessionSummary> = {}
+        for (const s of summaries || []) map[s.slug] = s
+        setIdeas(list || [])
+        setSessionSummaries(map)
+        setLoading(false)
+      } catch {
+        // Keep previous state. A failed first load stays on "Loading" (never
+        // onboarding) until a later event or the backstop commits.
+      }
+    }
+    // Cards route clicks from summaries; don't render them before the first commit.
+    void refresh()
 
     // idea:changed (subscribed below) drives most refreshes. Keep a
     // coarse backstop in case the watcher misses an event.
-    const sessionInterval = setInterval(refreshSummaries, 10000)
+    const sessionInterval = setInterval(refresh, 10000)
 
     // Live-reload the list when any idea changes on disk.
     const cancelChanged = subscribe('idea:changed', () => {
-      refreshIdeas()
-      refreshSummaries()
+      void refresh()
     })
 
     return () => {

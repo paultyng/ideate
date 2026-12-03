@@ -55,6 +55,44 @@ export async function delayBinding(page: Page, method: string, ms: number): Prom
   }, { m: method, delay: ms })
 }
 
+// rejectBindingOnce makes the next call to `method` reject, then restores
+// the real binding. The call is recorded for getBindingCalls. Installed on
+// the live page; survives in-app navigation.
+export async function rejectBindingOnce(page: Page, method: string): Promise<void> {
+  await page.evaluate((m) => {
+    const w = window as any
+    const app = w.go.app.App
+    const orig = app[m]
+    const calls: unknown[][] = []
+    w.__bindingCalls = { ...(w.__bindingCalls ?? {}), [m]: calls }
+    app[m] = (...a: unknown[]) => {
+      calls.push(a)
+      app[m] = orig
+      return Promise.reject(new Error(`injected ${m} failure`))
+    }
+  }, method)
+}
+
+// delayBindingOnce delays only the next call to `method` by `ms`, then restores
+// the real binding. The call is recorded for getBindingCalls once the real
+// binding has returned, just before the caller receives the result.
+export async function delayBindingOnce(page: Page, method: string, ms: number): Promise<void> {
+  await page.evaluate(({ m, delay }) => {
+    const w = window as any
+    const app = w.go.app.App
+    const orig = app[m]
+    const calls: unknown[][] = []
+    w.__bindingCalls = { ...(w.__bindingCalls ?? {}), [m]: calls }
+    app[m] = async (...a: unknown[]) => {
+      app[m] = orig
+      await new Promise((r) => setTimeout(r, delay))
+      const result = await orig.apply(app, a)
+      calls.push(a)
+      return result
+    }
+  }, { m: method, delay: ms })
+}
+
 function installSpy(page: Page, method: string, passthrough: boolean): Promise<void> {
   return page.evaluate(({ m, pass }) => {
     const w = window as any
