@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { FileDiff, FileText } from 'lucide-react'
 import { subscribe } from '../lib/events'
@@ -42,6 +42,9 @@ function ageLabel(createdISO: string, now: number): string {
 export default function PendingReviewsBar() {
   const navigate = useNavigate()
   const [reviews, setReviews] = useState<PendingReviewSummary[]>([])
+  // Refreshes overlap (event + poll + mount). Only the newest-started
+  // request may commit, so a slow older response can't resurrect a chip.
+  const requestId = useRef(0)
   // now ticks every 30s so the age labels update without re-fetching the
   // backend list. Starts at first render time so existing chips don't
   // flash an empty age.
@@ -50,6 +53,7 @@ export default function PendingReviewsBar() {
   useEffect(() => {
     let cancelled = false
     const refresh = async () => {
+      const mine = ++requestId.current
       try {
         // Dynamic import so older bundles missing the binding don't crash
         // the footer's alerts zone (matches GlobalSessionBar's pattern).
@@ -59,10 +63,10 @@ export default function PendingReviewsBar() {
           | undefined
         if (!fn) return
         const list = await fn()
-        if (cancelled) return
+        if (cancelled || mine !== requestId.current) return
         setReviews(Array.isArray(list) ? list : [])
       } catch {
-        if (!cancelled) setReviews([])
+        if (!cancelled && mine === requestId.current) setReviews([])
       }
     }
     refresh()
