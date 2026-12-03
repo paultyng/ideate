@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { stopAllRunningSessions, waitForAgentReady } from './ptyCapture'
 import {
-  callBinding, delayBinding, emitEvent, evalTerminals, getBindingCalls, rejectBindingOnce, waitForTerminals,
+  callBinding, delayBinding, delayBindingOnce, emitEvent, evalTerminals, getBindingCalls, rejectBindingOnce, waitForTerminals,
 } from './backend'
 
 const ideasDir = process.env.TEST_IDEAS_DIR || ''
@@ -804,19 +804,51 @@ test.describe('Dashboard refresh', () => {
 
     const card = page.locator('.idea-card', { hasText: name })
     await expect(card).toBeVisible({ timeout: 10000 })
-    // Wait until the card carries its session (running chip) before breaking the refresh.
-    await expect.poll(
-      async () => (await callBinding<Array<{ slug: string }>>(page, 'ListSessionSummaries')).some((s) => s.slug === slug),
-    ).toBe(true)
-    await page.waitForTimeout(1500)
+    await expect(card.locator('.idea-card-session-badge.running')).toBeVisible({ timeout: 10000 })
 
     await rejectBindingOnce(page, 'ListSessionSummaries')
     await emitEvent(page, 'idea:changed')
     await expect.poll(async () => (await getBindingCalls(page, 'ListSessionSummaries')).length).toBe(1)
-    await page.waitForTimeout(500)
 
     await expect(card).toBeVisible()
     await card.click()
     await expect(page).toHaveURL(new RegExp(`#/idea/${slug}/session/${uuid}$`), { timeout: 15000 })
+  })
+
+  test('an older refresh response never overwrites a newer one', async ({ page }) => {
+    await page.goto('/')
+    await expect(page.locator('.dashboard')).toBeVisible()
+    await expect(page.getByText('Loading ideas...')).toHaveCount(0)
+
+    // Slow refresh A starts first, with the pre-creation idea list.
+    await delayBindingOnce(page, 'ListSessionSummaries', 3000)
+    await emitEvent(page, 'idea:changed')
+
+    // Fast refresh B (real event) includes the new idea.
+    const name = `Stale Drop ${Date.now()}`
+    await callBinding<string>(page, 'CreateIdea', name, 'active', '')
+    const card = page.locator('.idea-card', { hasText: name })
+    await expect(card).toBeVisible({ timeout: 10000 })
+
+    // A's response lands; the new card must survive it.
+    await expect.poll(async () => (await getBindingCalls(page, 'ListSessionSummaries')).length, { timeout: 10000 }).toBe(1)
+    await expect(card).toBeVisible()
+  })
+
+  test('a rejected first load shows no onboarding and recovers on the next refresh', async ({ page }) => {
+    const name = `First Load Fail ${Date.now()}`
+    await page.goto('/#/idea/new')
+    await callBinding<string>(page, 'CreateIdea', name, 'active', '')
+
+    await rejectBindingOnce(page, 'ListIdeas')
+    await page.click('button[aria-label="Home"]')
+    await expect.poll(async () => (await getBindingCalls(page, 'ListIdeas')).length).toBe(1)
+
+    await expect(page.getByText('Loading ideas...')).toBeVisible()
+    await expect(page.getByText('Create your first idea')).toHaveCount(0)
+
+    await emitEvent(page, 'idea:changed')
+    await expect(page.locator('.idea-card', { hasText: name })).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText('Create your first idea')).toHaveCount(0)
   })
 })

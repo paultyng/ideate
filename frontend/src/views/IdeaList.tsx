@@ -36,12 +36,14 @@ export default function IdeaList() {
         for (const s of summaries || []) map[s.slug] = s
         setIdeas(list || [])
         setSessionSummaries(map)
+        setLoading(false)
       } catch {
-        // keep previous state
+        // Keep previous state. A failed first load stays on "Loading" (never
+        // onboarding) until a later event or the backstop commits.
       }
     }
-    // Cards route clicks from summaries; don't render them before the first load settles.
-    void refresh().finally(() => setLoading(false))
+    // Cards route clicks from summaries; don't render them before the first commit.
+    void refresh()
 
     // idea:changed (subscribed below) drives most refreshes. Keep a
     // coarse backstop in case the watcher misses an event.
