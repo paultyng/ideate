@@ -93,6 +93,33 @@ export async function delayBindingOnce(page: Page, method: string, ms: number): 
   }, { m: method, delay: ms })
 }
 
+// delayResultOnce runs the next call to `method` immediately but holds its
+// result back `ms`, so the caller sees a snapshot that is stale on arrival.
+// Restores the real binding after one call. Survives in-app navigation.
+export async function delayResultOnce(page: Page, method: string, ms: number): Promise<void> {
+  await page.evaluate(({ m, delay }) => {
+    const app = (window as any).go.app.App
+    const orig = app[m]
+    app[m] = async (...a: unknown[]) => {
+      app[m] = orig
+      const result = await orig.apply(app, a)
+      ;(window as any).__delayedResult = result
+      await new Promise((r) => setTimeout(r, delay))
+      return result
+    }
+  }, { m: method, delay: ms })
+}
+
+// waitForDelayedResult resolves once the held-back call has run against the backend.
+export async function waitForDelayedResult(page: Page): Promise<void> {
+  await page.waitForFunction(() => (window as any).__delayedResult !== undefined)
+}
+
+// delayedResult returns the snapshot most recently held back by delayResultOnce.
+export function delayedResult<T = unknown>(page: Page): Promise<T> {
+  return page.evaluate(() => (window as any).__delayedResult as T)
+}
+
 function installSpy(page: Page, method: string, passthrough: boolean): Promise<void> {
   return page.evaluate(({ m, pass }) => {
     const w = window as any

@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { DiffFile } from '@git-diff-view/core'
 import { Quit } from '../lib/platform'
+import { leaveReview } from '../lib/leaveReview'
 import {
   CancelReview,
   GetLaunchConfig,
@@ -56,6 +57,8 @@ interface ReviewData {
   markdown?: MarkdownPayload
   draft_body?: string
   draft_comments?: ReviewComment[]
+  idea_slug?: string
+  session?: string
 }
 
 // Widget state for the inline comment form
@@ -285,17 +288,14 @@ export default function Review() {
       await SubmitDiffReview(reviewId, event, summaryText, comments)
       if (standalone) {
         Quit()
-      } else if (backToSession) {
-        navigate(backToSession)
       } else {
-        setReviewData((prev) => prev ? { ...prev, status: 'complete' } : prev)
-        setSubmitting(false)
+        leaveReview(navigate, backToSession, reviewData ?? {})
       }
     } catch (err) {
       setError(String(err))
       setSubmitting(false)
     }
-  }, [reviewId, comments, summaryText, standalone, backToSession, navigate])
+  }, [reviewId, comments, summaryText, standalone, backToSession, navigate, reviewData])
 
   const handleCancelReview = useCallback(async () => {
     if (!reviewId) return
@@ -305,14 +305,13 @@ export default function Review() {
       if (standalone) {
         Quit()
       } else {
-        setReviewData((prev) => prev ? { ...prev, status: 'cancelled' } : prev)
-        setSubmitting(false)
+        leaveReview(navigate, backToSession, reviewData ?? {})
       }
     } catch (err) {
       setError(String(err))
       setSubmitting(false)
     }
-  }, [reviewId, standalone])
+  }, [reviewId, standalone, backToSession, navigate, reviewData])
 
   const renderWidgetLine = useCallback(({ lineNumber, side, onClose }: {
     lineNumber: number
@@ -458,7 +457,6 @@ export default function Review() {
         review={reviewData as Required<Pick<ReviewData, 'id' | 'kind' | 'status'>> & ReviewData}
         standalone={standalone}
         backToSession={backToSession}
-        onStatusChange={(status) => setReviewData((prev) => prev ? { ...prev, status } : prev)}
       />
     )
   }

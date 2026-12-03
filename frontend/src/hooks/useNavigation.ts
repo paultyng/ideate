@@ -1,5 +1,5 @@
-import { useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useRef } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { subscribe } from '../lib/events'
 import { GetLaunchConfig } from '../lib/backend'
 
@@ -15,6 +15,10 @@ function buildNavigationPath(view: string, params: Record<string, string>): stri
 
 export function useWailsNavigation() {
   const navigate = useNavigate()
+  // Ref so the subscription isn't torn down on every route change.
+  const { pathname } = useLocation()
+  const pathnameRef = useRef(pathname)
+  pathnameRef.current = pathname
 
   useEffect(() => {
     // Check initial launch config (app started with subcommand)
@@ -29,7 +33,8 @@ export function useWailsNavigation() {
     // Listen for navigate events from IPC server (CLI subcommands)
     const cancel = subscribe('navigate', (event) => {
       const path = buildNavigationPath(event.view, event.params || {})
-      navigate(path)
+      // Replace when already on /review so history never stacks two reviews.
+      navigate(path, { replace: pathnameRef.current === '/review' && event.view === 'review' })
     })
 
     return cancel

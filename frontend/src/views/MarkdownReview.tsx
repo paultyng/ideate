@@ -9,6 +9,7 @@ import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/frame-dark.css'
 
 import { Quit } from '../lib/platform'
+import { leaveReview } from '../lib/leaveReview'
 import { CancelReview, SaveMarkdownReviewDraft, SubmitMarkdownReview } from '../lib/backend'
 import {
   criticMarkupPlugins,
@@ -45,6 +46,8 @@ interface ReviewData {
   event?: string
   markdown?: MarkdownPayload
   draft_body?: string
+  idea_slug?: string
+  session?: string
 }
 
 interface Props {
@@ -53,7 +56,6 @@ interface Props {
   // backToSession is a route path ("/idea/<slug>/session/<id>") to render
   // a "Back to session" affordance. Empty when not arriving from a session.
   backToSession?: string
-  onStatusChange: (status: 'complete' | 'cancelled') => void
 }
 
 type EditorMode = 'wysiwyg' | 'source'
@@ -64,7 +66,7 @@ type EditorMode = 'wysiwyg' | 'source'
 // A source-mode toggle pairs the WYSIWYG editor with a plain textarea —
 // switching mode round-trips the content through state, but discards the
 // editor's undo history (Crepe is destroyed and recreated).
-export default function MarkdownReview({ review, standalone, backToSession, onStatusChange }: Props) {
+export default function MarkdownReview({ review, standalone, backToSession }: Props) {
   const navigate = useNavigate()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const crepeRef = useRef<Crepe | null>(null)
@@ -392,17 +394,14 @@ export default function MarkdownReview({ review, standalone, backToSession, onSt
       dirtyGuard.bypass()
       if (standalone) {
         Quit()
-      } else if (backToSession) {
-        navigate(backToSession)
       } else {
-        onStatusChange('complete')
-        setSubmitting(false)
+        leaveReview(navigate, backToSession, review)
       }
     } catch (err) {
       setError(String(err))
       setSubmitting(false)
     }
-  }, [review.id, review.markdown, summaryText, standalone, onStatusChange, currentMarkdown, dirtyGuard, backToSession, navigate])
+  }, [review, summaryText, standalone, currentMarkdown, dirtyGuard, backToSession, navigate])
 
   // Cancel Review is the destructive path (clears server-side drafts).
   // Wrap in confirmIfDirty so the user gets one chance to back out
@@ -417,8 +416,7 @@ export default function MarkdownReview({ review, standalone, backToSession, onSt
           if (standalone) {
             Quit()
           } else {
-            onStatusChange('cancelled')
-            setSubmitting(false)
+            leaveReview(navigate, backToSession, review)
           }
         } catch (err) {
           setError(String(err))
@@ -426,7 +424,7 @@ export default function MarkdownReview({ review, standalone, backToSession, onSt
         }
       })()
     })
-  }, [review.id, standalone, onStatusChange, dirtyGuard])
+  }, [review, standalone, dirtyGuard, backToSession, navigate])
 
   const path = review.markdown?.path ?? ''
   const fileName = path.split('/').pop() ?? path

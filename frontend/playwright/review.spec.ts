@@ -181,21 +181,21 @@ test.describe('Review submit flow (in-app)', () => {
     await page.waitForSelector('[data-testid="review-submit-btn"]', { timeout: 15000 })
   }
 
-  test('submit writes complete status and view stays open', async ({ page }) => {
+  test('submit writes complete status and leaves the review', async ({ page }) => {
     await openReview(page, 'playwright-submit')
 
     await page.locator('[data-testid="review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 5000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 5000 })
 
     const r = readReview('playwright-submit')
     expect(r.status).toBe('complete')
   })
 
-  test('cancel writes cancelled status and view stays open', async ({ page }) => {
+  test('cancel writes cancelled status and leaves the review', async ({ page }) => {
     await openReview(page, 'playwright-cancel')
 
     await page.locator('[data-testid="review-cancel-btn"]').click()
-    await expect(page.locator('.review-status-badge.cancelled')).toBeVisible({ timeout: 5000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 5000 })
 
     const r = readReview('playwright-cancel')
     expect(r.status).toBe('cancelled')
@@ -247,7 +247,7 @@ test.describe('Review submit flow (in-app)', () => {
     await expect(page.locator('.review-comment-body')).toContainText('revised feedback after a re-read')
 
     await page.locator('[data-testid="review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 5000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 5000 })
 
     const r = readReview('playwright-edit-comment')
     expect(r.status).toBe('complete')

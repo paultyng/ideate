@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
+import { Routes, Route, useNavigate, useLocation, useSearchParams } from 'react-router-dom'
 import { Home, Notebook, Plus } from 'lucide-react'
 import { useWailsNavigation } from './hooks/useNavigation'
 import { useOrchestratorDrawer } from './hooks/useOrchestratorDrawer'
@@ -29,6 +29,12 @@ import { TOPBAR_SLOT_ID } from './components/TopbarActions'
 // goto_session) and routes the payload's `path` through the SPA router.
 // Hash-mutation here would also work, but useNavigate keeps router
 // state in sync with the rest of the app's nav surface.
+// Keyed by review id so hopping between reviews resets all per-review state.
+function ReviewRoute() {
+  const [params] = useSearchParams()
+  return <Review key={params.get('reviewId') ?? ''} />
+}
+
 function useOrchestratorNavBridge() {
   const navigate = useNavigate()
   useEffect(() => {
@@ -247,7 +253,7 @@ export default function App() {
           <Route path="/idea/new" element={<IdeaForm />} />
           <Route path="/idea/:slug" element={<IdeaDetail />} />
           <Route path="/idea/:slug/session/:sessionId" element={<IdeaSession />} />
-          <Route path="/review" element={<Review />} />
+          <Route path="/review" element={<ReviewRoute />} />
           <Route path="/orchestrator" element={<Orchestrator />} />
         </Routes>
       </main>
