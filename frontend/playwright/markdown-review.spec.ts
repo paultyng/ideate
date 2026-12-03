@@ -118,7 +118,7 @@ test.describe('Markdown Review', () => {
     await page.waitForSelector('[data-testid="markdown-review-submit-btn"]', { timeout: 15000 })
 
     await page.locator('[data-testid="markdown-review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
 
     const r = readMarkdownReview('playwright-md-submit')
     expect(r.status).toBe('complete')
@@ -132,7 +132,7 @@ test.describe('Markdown Review', () => {
     await page.waitForSelector('[data-testid="markdown-review-cancel-btn"]', { timeout: 15000 })
 
     await page.locator('[data-testid="markdown-review-cancel-btn"]').click()
-    await expect(page.locator('.review-status-badge.cancelled')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
 
     const r = readMarkdownReview('playwright-md-cancel')
     expect(r.status).toBe('cancelled')
@@ -161,7 +161,7 @@ test.describe('Markdown Review', () => {
     // Accept the second time — review goes cancelled.
     await page.locator('[data-testid="markdown-review-cancel-btn"]').click()
     await page.locator('[data-testid="confirm-dialog-confirm"]').click()
-    await expect(page.locator('.review-status-badge.cancelled')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
     expect(readMarkdownReview('playwright-md-cancel-dirty').status).toBe('cancelled')
   })
 
@@ -176,7 +176,7 @@ test.describe('Markdown Review', () => {
     await source.fill('# Edited\n\nAdded paragraph.\n')
 
     await page.locator('[data-testid="markdown-review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
 
     const r = readMarkdownReview('playwright-md-source-edit')
     expect(r.status).toBe('complete')
@@ -334,7 +334,7 @@ test.describe('Markdown Review', () => {
     // Submit → the substitution-collapse pass turns the split form into
     // `{~~old~>library~~}` for the agent.
     await page.locator('[data-testid="markdown-review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
     const r = readMarkdownReview('playwright-md-suggest-substitution')
     expect(r.markdown.marked_up).toMatch(/\{~~[^}]*frontend[^}]*~>library~~\}/)
     expect(r.markdown.marked_up).not.toContain('{--frontend')
@@ -381,7 +381,7 @@ test.describe('Markdown Review', () => {
     // an insertion (or substitution if the original deletion-marked
     // text remained in the doc).
     await page.locator('[data-testid="markdown-review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
     const r = readMarkdownReview('playwright-md-suggest-replace-selection')
     const marks = r.markdown.marked_up ?? ''
     // First-char regression: the first thing in the new text must be a
@@ -432,7 +432,7 @@ test.describe('Markdown Review', () => {
     // Submit and verify the serialized output is a substitution that
     // carries both the old and new text.
     await page.locator('[data-testid="markdown-review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
     const r = readMarkdownReview('playwright-md-suggest-substitute-plain')
     expect(r.markdown.marked_up).toMatch(/\{~~[^}]*Replaceme[^}]*~>Swapped~~\}/)
   })
@@ -461,7 +461,7 @@ test.describe('Markdown Review', () => {
 
     // Submit the review and verify the comment landed in marked_up.
     await page.locator('[data-testid="markdown-review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
 
     const r = readMarkdownReview('playwright-md-comment-submit')
     expect(r.markdown.marked_up).toMatch(/\{>>a note for the agent<<\}/)
@@ -490,7 +490,7 @@ test.describe('Markdown Review', () => {
 
     // And submitting yields a marked_up with no `{>>` marker.
     await page.locator('[data-testid="markdown-review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
 
     const r = readMarkdownReview('playwright-md-comment-esc')
     expect(r.markdown.marked_up).not.toContain('{>>')
@@ -583,7 +583,7 @@ test.describe('Markdown Review', () => {
     // original `{++added++}` syntax (proves the round-trip survives
     // schema marks).
     await page.locator('[data-testid="markdown-review-submit-btn"]').click()
-    await expect(page.locator('.review-status-badge.complete')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
 
     const r = readMarkdownReview('playwright-md-roundtrip')
     expect(r.markdown.marked_up).toContain('{++added++}')

@@ -146,7 +146,7 @@ test.describe('useDirtyGuard: MarkdownReview', () => {
     await openReview(page)
 
     await page.locator('[data-testid="markdown-review-cancel-btn"]').click()
-    await expect(page.locator('.review-status-badge.cancelled')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
     await expect(page.locator(DIALOG)).toHaveCount(0)
   })
 
@@ -170,9 +170,10 @@ test.describe('useDirtyGuard: MarkdownReview', () => {
 
     await cancelBtn.click()
     await page.locator(DISCARD).click()
-    await expect(page.locator('.review-status-badge.cancelled')).toBeVisible({ timeout: 10000 })
+    await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
     const cancelled = await callBinding<{ status: string }>(page, 'GetReview', id)
     expect(cancelled.status).toBe('cancelled')
-    await expect.poll(() => beforeUnloadCount(page)).toBe(clean)
+    // The review view unmounts on leave, taking its own listeners with it.
+    await expect.poll(() => beforeUnloadCount(page)).toBeLessThanOrEqual(clean)
   })
 })
