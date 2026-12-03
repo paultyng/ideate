@@ -832,13 +832,22 @@ test.describe('Dashboard refresh', () => {
 
     // A's response lands; the new card must survive it.
     await expect.poll(async () => (await getBindingCalls(page, 'ListSessionSummaries')).length, { timeout: 10000 }).toBe(1)
-    await expect(card).toBeVisible()
+    // Sample across a settle window: a late overwrite would drop the card.
+    for (let i = 0; i < 10; i++) {
+      expect(await card.count()).toBe(1)
+      await page.waitForTimeout(100)
+    }
   })
 
   test('a rejected first load shows no onboarding and recovers on the next refresh', async ({ page }) => {
     const name = `First Load Fail ${Date.now()}`
-    await page.goto('/#/idea/new')
+    await page.goto('/')
     await callBinding<string>(page, 'CreateIdea', name, 'active', '')
+    // Card visible means the watcher's idea:changed already flushed.
+    const card = page.locator('.idea-card', { hasText: name })
+    await expect(card).toBeVisible({ timeout: 10000 })
+    await page.evaluate(() => { window.location.hash = '/idea/new' })
+    await expect(page.locator('.dashboard')).toHaveCount(0)
 
     await rejectBindingOnce(page, 'ListIdeas')
     await page.click('button[aria-label="Home"]')
@@ -848,7 +857,7 @@ test.describe('Dashboard refresh', () => {
     await expect(page.getByText('Create your first idea')).toHaveCount(0)
 
     await emitEvent(page, 'idea:changed')
-    await expect(page.locator('.idea-card', { hasText: name })).toBeVisible({ timeout: 10000 })
+    await expect(card).toBeVisible({ timeout: 10000 })
     await expect(page.getByText('Create your first idea')).toHaveCount(0)
   })
 })
