@@ -93,6 +93,22 @@ export async function delayBindingOnce(page: Page, method: string, ms: number): 
   }, { m: method, delay: ms })
 }
 
+// delayResultOnce runs the next call to `method` immediately but holds its
+// result back `ms`, so the caller sees a snapshot that is stale on arrival.
+// Restores the real binding after one call. Survives in-app navigation.
+export async function delayResultOnce(page: Page, method: string, ms: number): Promise<void> {
+  await page.evaluate(({ m, delay }) => {
+    const app = (window as any).go.app.App
+    const orig = app[m]
+    app[m] = async (...a: unknown[]) => {
+      app[m] = orig
+      const result = await orig.apply(app, a)
+      await new Promise((r) => setTimeout(r, delay))
+      return result
+    }
+  }, { m: method, delay: ms })
+}
+
 function installSpy(page: Page, method: string, passthrough: boolean): Promise<void> {
   return page.evaluate(({ m, pass }) => {
     const w = window as any
