@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { FileDiff, FileText } from 'lucide-react'
 import { subscribe } from '../lib/events'
 
@@ -41,6 +41,7 @@ function ageLabel(createdISO: string, now: number): string {
 // with a 30s polling backstop in case an event is dropped.
 export default function PendingReviewsBar() {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const [reviews, setReviews] = useState<PendingReviewSummary[]>([])
   // Refreshes overlap (event + poll + mount). Only the newest-started
   // request may commit, so a slow older response can't resurrect a chip.
@@ -92,7 +93,9 @@ export default function PendingReviewsBar() {
     if (r.ideaSlug && r.session) {
       url += `&fromSession=${encodeURIComponent(`${r.ideaSlug}:${r.session}`)}`
     }
-    navigate(url)
+    // Replace when already on /review so history never holds two review
+    // entries (leaveReview's back-navigation would land on the other one).
+    navigate(url, { replace: pathname === '/review' })
   }
 
   return (

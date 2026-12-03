@@ -103,10 +103,16 @@ export async function delayResultOnce(page: Page, method: string, ms: number): P
     app[m] = async (...a: unknown[]) => {
       app[m] = orig
       const result = await orig.apply(app, a)
+      ;(window as any).__delayedResult = result
       await new Promise((r) => setTimeout(r, delay))
       return result
     }
   }, { m: method, delay: ms })
+}
+
+// delayedResult returns the snapshot most recently held back by delayResultOnce.
+export function delayedResult<T = unknown>(page: Page): Promise<T> {
+  return page.evaluate(() => (window as any).__delayedResult as T)
 }
 
 function installSpy(page: Page, method: string, passthrough: boolean): Promise<void> {

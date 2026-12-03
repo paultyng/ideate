@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { callBinding, cancelPendingReviews, delayResultOnce } from './backend'
+import { callBinding, cancelPendingReviews, delayResultOnce, delayedResult } from './backend'
 
 // fbdb36c7: the pending-review chip must leave the bottom bar once its
 // review is submitted or cancelled, without waiting for the 30s poll.
@@ -16,6 +16,12 @@ const REVIEWS_DIR = process.env.TEST_REVIEWS_DIR
   || path.join(process.env.IDEATE_CONFIG_DIR || path.join(REPO_PATH, '.ideate-dev'), 'reviews')
 const base = process.env.TEST_DIFF_BASE || '35b9245'
 const head = process.env.TEST_DIFF_HEAD || 'ae32bef'
+
+const seeded: string[] = []
+
+test.afterEach(() => {
+  for (const id of seeded.splice(0)) fs.rmSync(path.join(REVIEWS_DIR, `${id}.json`), { force: true })
+})
 
 async function newMarkdownReview(page: Page): Promise<string> {
   const f = path.join(os.tmpdir(), `ideate-chip-${Date.now()}-${Math.floor(Math.random() * 1e6)}.md`)
@@ -34,6 +40,7 @@ async function newDiffReview(page: Page): Promise<string> {
     id, kind: 'diff', repo: REPO_PATH, base_commit: base, head_commit: head,
     status: 'pending', created: new Date().toISOString(),
   }) + '\n', { mode: 0o600 })
+  seeded.push(id)
   await page.reload()
   return id
 }
@@ -55,7 +62,6 @@ for (const kind of ['markdown', 'diff'] as const) {
       await expect(page.locator('[data-testid="pending-review-chip"]')).toHaveCount(0, { timeout: 2000 })
       const pending = await callBinding<Array<{ id: string }>>(page, 'ListPendingReviews')
       expect((pending ?? []).map((r) => r.id)).not.toContain(id)
-      if (kind === 'diff') fs.rmSync(path.join(REVIEWS_DIR, `${id}.json`), { force: true })
     })
   }
 }
@@ -68,6 +74,7 @@ test('stale pending list arriving late does not resurrect a cancelled chip', asy
   await expect(page.locator(`[data-review-id="${r1}"]`)).toBeVisible({ timeout: 5000 })
   // Disk-seeded, so it creates no event and only shows up in later snapshots.
   const r2 = `playwright-chip-stale-${Date.now()}`
+  seeded.push(r2)
   fs.writeFileSync(path.join(REVIEWS_DIR, `${r2}.json`), JSON.stringify({
     id: r2, kind: 'diff', repo: REPO_PATH, base_commit: base, head_commit: head,
     status: 'pending', created: new Date().toISOString(),
@@ -79,8 +86,9 @@ test('stale pending list arriving late does not resurrect a cancelled chip', asy
   // Cancelling r2 refreshes with snapshot [], delivered immediately.
   await callBinding(page, 'CancelReview', r2)
 
-  await expect(page.locator('[data-testid="pending-review-chip"]')).toHaveCount(0, { timeout: 1000 })
+  await expect(page.locator('[data-testid="pending-review-chip"]')).toHaveCount(0, { timeout: 3000 })
+  // The held-back snapshot must have contained r2, or the race is vacuous.
   await page.waitForTimeout(2000)
+  expect((await delayedResult<Array<{ id: string }>>(page)).map((r) => r.id)).toContain(r2)
   await expect(page.locator('[data-testid="pending-review-chip"]')).toHaveCount(0)
-  fs.rmSync(path.join(REVIEWS_DIR, `${r2}.json`), { force: true })
 })

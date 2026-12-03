@@ -132,14 +132,16 @@ test.describe('useDirtyGuard: MarkdownReview', () => {
     await cancelPendingReviews(page)
   })
 
-  async function openReview(page: Page): Promise<string> {
+  async function openReview(page: Page): Promise<{ id: string; baseline: number }> {
     const file = path.join(os.tmpdir(), `ideate-dirty-${Date.now()}-${Math.floor(Math.random() * 1e6)}.md`)
     await fs.promises.writeFile(file, '# Original\n')
     await page.goto('/')
+    // Baseline on the route Cancel returns to, before the review view mounts.
+    const baseline = await beforeUnloadCount(page)
     const r = await callBinding<{ id: string }>(page, 'RequestMarkdownReview', file, '')
     await page.goto(`/#/review?reviewId=${r.id}`)
     await page.waitForSelector('[data-testid="markdown-review-editor"]', { timeout: 15000 })
-    return r.id
+    return { id: r.id, baseline }
   }
 
   test('clean review: Cancel Review skips the dialog', async ({ page }) => {
@@ -151,7 +153,7 @@ test.describe('useDirtyGuard: MarkdownReview', () => {
   })
 
   test('edited review: Cancel Review prompts, Keep editing preserves, Discard cancels', async ({ page }) => {
-    const id = await openReview(page)
+    const { id, baseline } = await openReview(page)
     const clean = await beforeUnloadCount(page)
 
     await page.locator('[data-testid="markdown-review-mode-toggle"]').click()
@@ -173,7 +175,7 @@ test.describe('useDirtyGuard: MarkdownReview', () => {
     await expect(page).not.toHaveURL(/#\/review/, { timeout: 10000 })
     const cancelled = await callBinding<{ status: string }>(page, 'GetReview', id)
     expect(cancelled.status).toBe('cancelled')
-    // The review view unmounts on leave, taking its own listeners with it.
-    await expect.poll(() => beforeUnloadCount(page)).toBeLessThanOrEqual(clean)
+    // Leaving unmounts the review view; no dirty-guard handler may remain.
+    await expect.poll(() => beforeUnloadCount(page)).toBe(baseline)
   })
 })

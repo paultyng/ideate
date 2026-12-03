@@ -100,6 +100,22 @@ for (const kind of ['diff', 'markdown'] as const) {
   }
 }
 
+test('chip-hopping between reviews does not stack review history entries', async ({ page }) => {
+  const a = seed('markdown', false)
+  const b = seed('markdown', false)
+  await page.goto('/#/orchestrator')
+  const chip = (id: string) => page.locator(`[data-testid="pending-review-chip"][data-review-id="${id}"]`)
+  await chip(a).click()
+  await expect(page).toHaveURL(new RegExp(`reviewId=${a}`))
+  await page.waitForSelector(btn('markdown', 'cancel'), { timeout: 15000 })
+  await chip(b).click()
+  await expect(page).toHaveURL(new RegExp(`reviewId=${b}`))
+  await page.waitForSelector(btn('markdown', 'cancel'), { timeout: 15000 })
+  await page.locator(btn('markdown', 'cancel')).click()
+  await expect(page).toHaveURL(/#\/orchestrator$/)
+  expect(status(b)).toBe('cancelled')
+})
+
 test('markdown cancel with unsaved edits: dismissing the confirm leaves the URL unchanged', async ({ page }) => {
   const id = seed('markdown', true)
   await open(page, 'markdown', id)
