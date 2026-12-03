@@ -110,7 +110,8 @@ test('chip-hopping between reviews does not stack review history entries', async
   await page.waitForSelector(btn('markdown', 'cancel'), { timeout: 15000 })
   await chip(b).click()
   await expect(page).toHaveURL(new RegExp(`reviewId=${b}`))
-  await page.waitForSelector(btn('markdown', 'cancel'), { timeout: 15000 })
+  // B's own content, so Cancel cannot hit A's still-mounted view.
+  await expect(page.getByText(`${b}.md`).first()).toBeVisible({ timeout: 15000 })
   await page.locator(btn('markdown', 'cancel')).click()
   await expect(page).toHaveURL(/#\/orchestrator$/)
   expect(status(b)).toBe('cancelled')

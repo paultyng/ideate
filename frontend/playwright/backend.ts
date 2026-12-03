@@ -110,6 +110,11 @@ export async function delayResultOnce(page: Page, method: string, ms: number): P
   }, { m: method, delay: ms })
 }
 
+// waitForDelayedResult resolves once the held-back call has run against the backend.
+export async function waitForDelayedResult(page: Page): Promise<void> {
+  await page.waitForFunction(() => (window as any).__delayedResult !== undefined)
+}
+
 // delayedResult returns the snapshot most recently held back by delayResultOnce.
 export function delayedResult<T = unknown>(page: Page): Promise<T> {
   return page.evaluate(() => (window as any).__delayedResult as T)

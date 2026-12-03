@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { callBinding, cancelPendingReviews, delayResultOnce, delayedResult } from './backend'
+import { callBinding, cancelPendingReviews, delayResultOnce, delayedResult, waitForDelayedResult } from './backend'
 
 // fbdb36c7: the pending-review chip must leave the bottom bar once its
 // review is submitted or cancelled, without waiting for the 30s poll.
@@ -83,6 +83,7 @@ test('stale pending list arriving late does not resurrect a cancelled chip', asy
   // Cancelling r1 refreshes with snapshot [r2], delivered 1.5s late.
   await delayResultOnce(page, 'ListPendingReviews', 1500)
   await callBinding(page, 'CancelReview', r1)
+  await waitForDelayedResult(page)
   // Cancelling r2 refreshes with snapshot [], delivered immediately.
   await callBinding(page, 'CancelReview', r2)
 
