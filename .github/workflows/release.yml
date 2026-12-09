@@ -43,11 +43,12 @@ jobs:
           keychain-password: ${{ secrets.KEYCHAIN_PASSWORD }}
 
       # cgo needs libghostty-vt before anything compiles Go (wails generate,
-      # lint, test, build). The task verifies the pinned SHA-256.
+      # lint, test, build). The task verifies the pinned SHA-256; the env task
+      # emits CGO_CFLAGS/CGO_LDFLAGS under $GITHUB_WORKSPACE.
       - name: Fetch libghostty-vt
         run: |
           task vscreen:ghostty:fetch
-          echo "PKG_CONFIG=$PWD/third_party/libghostty-vt/pkg-config" >> "$GITHUB_ENV"
+          task vscreen:ghostty:env >> "$GITHUB_ENV"
 
       - name: Install frontend deps
         run: cd frontend && npm ci

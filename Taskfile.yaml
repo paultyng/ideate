@@ -3,11 +3,20 @@ version: "3"
 # .env is loaded per-task (release:sign, release:notarize). Avoids leaking
 # secrets into the env of unrelated tasks (test, build, dev, lint).
 
-# go.mitchellh.com/libghostty links via `#cgo pkg-config`; point cgo at the
-# stand-in written by vscreen:ghostty:fetch. Tasks that compile Go depend on
-# that task.
+vars:
+  GHOSTTY_VT_VERSION: 1.0.2
+  GHOSTTY_VT_SHA256: 15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6
+  GHOSTTY_VT_LIB: '{{.ROOT_DIR}}/third_party/libghostty-vt-{{.GHOSTTY_VT_VERSION}}/ghostty-vt.xcframework/macos-arm64_x86_64'
+
+# libghostty-vt flags go through CGO_* because Go's build cache keys on them;
+# it ignores pkg-config output, so a stand-in leaked stale paths across
+# checkouts. The binding's `#cgo pkg-config` still runs pkg-config: `true`
+# answers it with no flags. -O2 -g keeps cgo's defaults. Tasks that compile
+# Go depend on vscreen:ghostty:fetch.
 env:
-  PKG_CONFIG: '{{.ROOT_DIR}}/third_party/libghostty-vt/pkg-config'
+  PKG_CONFIG: 'true'
+  CGO_CFLAGS: '-O2 -g -I{{.GHOSTTY_VT_LIB}}/Headers'
+  CGO_LDFLAGS: '-O2 -g {{.GHOSTTY_VT_LIB}}/libghostty-vt.a'
 
 tasks:
   build:testagent:
@@ -220,13 +229,10 @@ tasks:
     desc: 'Download, verify and unpack the prebuilt libghostty-vt into third_party/. Skipped when the unpacked copy matches the pinned hash.'
     run: once
     vars:
-      GHOSTTY_VT_VERSION: 1.0.2
-      GHOSTTY_VT_SHA256: 15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6
-      DEST: '{{.ROOT_DIR}}/third_party/libghostty-vt'
+      DEST: '{{.ROOT_DIR}}/third_party/libghostty-vt-{{.GHOSTTY_VT_VERSION}}'
     status:
       - test "$(cat "{{.DEST}}/.sha256" 2>/dev/null)" = "{{.GHOSTTY_VT_SHA256}}"
-      - test -f "{{.DEST}}/ghostty-vt.xcframework/macos-arm64_x86_64/libghostty-vt.a"
-      - test -x "{{.DEST}}/pkg-config"
+      - test -f "{{.GHOSTTY_VT_LIB}}/libghostty-vt.a"
     cmds:
       - |
         set -e
@@ -238,21 +244,17 @@ tasks:
         mkdir -p "{{.DEST}}"
         unzip -q "$tmp/$zip" -d "{{.DEST}}"
         rm -rf "$tmp"
-      # go.mitchellh.com/libghostty links via `#cgo pkg-config`. The
-      # xcframework ships no .pc file, and pkg-config itself may be absent,
-      # so emit a stand-in that answers cgo's --cflags/--libs queries.
-      - |
-        lib="{{.DEST}}/ghostty-vt.xcframework/macos-arm64_x86_64"
-        cat > "{{.DEST}}/pkg-config" <<EOF
-        #!/bin/sh
-        case " \$* " in
-          *" --cflags "*) echo "-I$lib/Headers" ;;
-          *" --libs "*) echo "$lib/libghostty-vt.a" ;;
-        esac
-        EOF
-        chmod +x "{{.DEST}}/pkg-config"
       # Written last: records that this unpacked copy came from the pinned zip.
       - echo "{{.GHOSTTY_VT_SHA256}}" > "{{.DEST}}/.sha256"
+
+  vscreen:ghostty:env:
+    desc: 'Print the cgo env for libghostty-vt as NAME=value lines (CI appends them to $GITHUB_ENV).'
+    silent: true
+    cmds:
+      - |
+        echo "PKG_CONFIG=$PKG_CONFIG"
+        echo "CGO_CFLAGS=$CGO_CFLAGS"
+        echo "CGO_LDFLAGS=$CGO_LDFLAGS"
 
   test:
     desc: Run Go tests with the race detector
