@@ -2,6 +2,7 @@ package vscreen
 
 import (
 	"log/slog"
+	"math"
 
 	"go.mitchellh.com/libghostty"
 )
@@ -15,9 +16,14 @@ type emulator struct {
 	fmt  *libghostty.Formatter
 }
 
+// clampDim bounds a dimension to libghostty's uint16 size range.
+func clampDim(n int) uint16 {
+	return uint16(min(max(n, 1), math.MaxUint16))
+}
+
 func newEmulator(cols, rows, scrollback int) *emulator {
 	term, err := libghostty.NewTerminal(
-		libghostty.WithSize(uint16(cols), uint16(rows)),
+		libghostty.WithSize(clampDim(cols), clampDim(rows)),
 		libghostty.WithMaxScrollbackLines(uint(scrollback)),
 		// The default byte cap is ~10 KB (a few hundred rows); lift it so
 		// the line cap governs.
@@ -58,7 +64,7 @@ func (e *emulator) render() []byte {
 }
 
 func (e *emulator) resize(cols, rows int) {
-	if err := e.term.Resize(uint16(cols), uint16(rows), 0, 0); err != nil {
+	if err := e.term.Resize(clampDim(cols), clampDim(rows), 0, 0); err != nil {
 		slog.Warn("vscreen: ghostty resize failed", "cols", cols, "rows", rows, "err", err)
 	}
 }
