@@ -14,6 +14,7 @@ vars:
 # answers it with no flags. -O2 -g keeps cgo's defaults. Tasks that compile
 # Go depend on vscreen:ghostty:fetch.
 env:
+  # macOS-only: a Linux wails build needs real pkg-config (webkit2gtk), so scope this per-OS then.
   PKG_CONFIG: 'true'
   CGO_CFLAGS: '-O2 -g -I{{.GHOSTTY_VT_LIB}}/Headers'
   CGO_LDFLAGS: '-O2 -g {{.GHOSTTY_VT_LIB}}/libghostty-vt.a'
@@ -234,18 +235,21 @@ tasks:
       - test "$(cat "{{.DEST}}/.sha256" 2>/dev/null)" = "{{.GHOSTTY_VT_SHA256}}"
       - test -f "{{.GHOSTTY_VT_LIB}}/libghostty-vt.a"
     cmds:
+      # Unpacks into a sibling stage dir and moves it into place, so a failed
+      # fetch never leaves a partial DEST. The stamp marks a verified copy.
       - |
         set -e
         zip="ghostty-vt-{{.GHOSTTY_VT_VERSION}}.xcframework.zip"
+        mkdir -p "{{.ROOT_DIR}}/third_party"
         tmp="$(mktemp -d)"
-        curl -fsSL -o "$tmp/$zip" "https://release.files.ghostty.org/libghostty-vt/{{.GHOSTTY_VT_VERSION}}/$zip"
+        stage="$(mktemp -d "{{.DEST}}.tmp.XXXXXX")"
+        trap 'rm -rf "$tmp" "$stage"' EXIT
+        curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/$zip" "https://release.files.ghostty.org/libghostty-vt/{{.GHOSTTY_VT_VERSION}}/$zip"
         echo "{{.GHOSTTY_VT_SHA256}}  $tmp/$zip" | shasum -a 256 -c -
+        unzip -q "$tmp/$zip" -d "$stage"
+        echo "{{.GHOSTTY_VT_SHA256}}" > "$stage/.sha256"
         rm -rf "{{.DEST}}"
-        mkdir -p "{{.DEST}}"
-        unzip -q "$tmp/$zip" -d "{{.DEST}}"
-        rm -rf "$tmp"
-      # Written last: records that this unpacked copy came from the pinned zip.
-      - echo "{{.GHOSTTY_VT_SHA256}}" > "{{.DEST}}/.sha256"
+        mv "$stage" "{{.DEST}}"
 
   vscreen:ghostty:env:
     desc: 'Print the cgo env for libghostty-vt as NAME=value lines (CI appends them to $GITHUB_ENV).'
