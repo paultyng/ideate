@@ -200,6 +200,40 @@ tasks:
       - xcrun stapler staple "dist/Ideate-{{.VERSION}}-arm64.dmg"
       - xcrun stapler validate "dist/Ideate-{{.VERSION}}-arm64.dmg"
 
+  vscreen:ghostty:fetch:
+    desc: 'Download, verify and unpack the prebuilt libghostty-vt into third_party/ for `-tags ghostty` builds. Then export PKG_CONFIG={{.ROOT_DIR}}/third_party/libghostty-vt/pkg-config.'
+    vars:
+      GHOSTTY_VT_VERSION: 1.0.2
+      GHOSTTY_VT_SHA256: 15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6
+      DEST: '{{.ROOT_DIR}}/third_party/libghostty-vt'
+    status:
+      - test -f "{{.DEST}}/ghostty-vt.xcframework/macos-arm64_x86_64/libghostty-vt.a"
+      - test -x "{{.DEST}}/pkg-config"
+    cmds:
+      - |
+        set -e
+        zip="ghostty-vt-{{.GHOSTTY_VT_VERSION}}.xcframework.zip"
+        tmp="$(mktemp -d)"
+        curl -fsSL -o "$tmp/$zip" "https://release.files.ghostty.org/libghostty-vt/{{.GHOSTTY_VT_VERSION}}/$zip"
+        echo "{{.GHOSTTY_VT_SHA256}}  $tmp/$zip" | shasum -a 256 -c -
+        rm -rf "{{.DEST}}"
+        mkdir -p "{{.DEST}}"
+        unzip -q "$tmp/$zip" -d "{{.DEST}}"
+        rm -rf "$tmp"
+      # go.mitchellh.com/libghostty links via `#cgo pkg-config`. The
+      # xcframework ships no .pc file, and pkg-config itself may be absent,
+      # so emit a stand-in that answers cgo's --cflags/--libs queries.
+      - |
+        lib="{{.DEST}}/ghostty-vt.xcframework/macos-arm64_x86_64"
+        cat > "{{.DEST}}/pkg-config" <<EOF
+        #!/bin/sh
+        case " \$* " in
+          *" --cflags "*) echo "-I$lib/Headers" ;;
+          *" --libs "*) echo "$lib/libghostty-vt.a" ;;
+        esac
+        EOF
+        chmod +x "{{.DEST}}/pkg-config"
+
   test:
     desc: Run Go tests with the race detector
     cmds:

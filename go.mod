@@ -14,6 +14,7 @@ require (
 	github.com/paultyng/go-okf v0.1.0-beta.3
 	github.com/spf13/cobra v1.10.2
 	github.com/wailsapp/wails/v2 v2.17.1
+	go.mitchellh.com/libghostty v0.0.0-20261123035439-5bbe1d0d0990
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )

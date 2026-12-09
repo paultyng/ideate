@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -514,5 +516,46 @@ func TestReadSnapshot(t *testing.T) {
 	// fixOSC8Swap is idempotent on content that has no OSC8 links.
 	if !bytes.Equal(got, want) {
 		t.Errorf("ReadSnapshot = %q, want %q", got, want)
+	}
+}
+
+var csiRE = regexp.MustCompile("\x1b\\[[0-9;?]*[A-Za-z]")
+
+// plainRows returns the snapshot's non-blank rows with escapes stripped.
+func plainRows(b *Buffer) []string {
+	var rows []string
+	for _, row := range strings.Split(csiRE.ReplaceAllString(string(b.Snapshot()), ""), "\r\n") {
+		if row = strings.TrimRight(row, " "); row != "" {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+// Shrinking wraps long lines; growing back must rejoin them, including
+// rows the narrow layout pushed into scrollback. Lengths cover longer
+// than, an exact multiple of, exactly equal to, and shorter than the
+// narrow width.
+func TestResize_ReflowRoundTrip(t *testing.T) {
+	t.Parallel()
+	if !backendReflows {
+		t.Skip("charm vt backend truncates on shrink instead of reflowing")
+	}
+	a, bb, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	lines := []string{a + a + a[:20], bb + bb, c, "short"}
+	b := New(120, 6)
+	for _, l := range lines {
+		b.Feed([]byte(l + "\r\n"))
+	}
+
+	b.Resize(40, 6)
+	wantNarrow := []string{a, a, a[:20], bb, bb, c, "short"}
+	if got := plainRows(b); !slices.Equal(got, wantNarrow) {
+		t.Errorf("at 40 cols\n got: %q\nwant: %q", got, wantNarrow)
+	}
+
+	b.Resize(120, 6)
+	if got := plainRows(b); !slices.Equal(got, lines) {
+		t.Errorf("after 120->40->120\n got: %q\nwant: %q", got, lines)
 	}
 }

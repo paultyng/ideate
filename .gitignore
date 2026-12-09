@@ -84,3 +84,6 @@ AuthKey_*.p8
 # Local release artifacts (.dmg, .app, intermediate signatures)
 dist/
 .plans/
+
+# Prebuilt libghostty-vt, fetched by `task vscreen:ghostty:fetch`
+third_party/libghostty-vt/
