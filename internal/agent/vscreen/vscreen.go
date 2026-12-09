@@ -277,7 +277,10 @@ func (b *Buffer) Close() {
 	// Persist the final snapshot before closing the emulator so
 	// Task 3a's dormant-session view has something to render even
 	// when the session died unexpectedly (no graceful app shutdown).
-	b.writeSnapshotLocked(b.final) // may unlock+relock internally
+	// A failed render must not clobber the last periodic snapshot on disk.
+	if len(b.final) > 0 {
+		b.writeSnapshotLocked(b.final) // may unlock+relock internally
+	}
 	b.emu.close()
 	b.mu.Unlock()
 }
