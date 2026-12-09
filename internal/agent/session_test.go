@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/paultyng/ideate/internal/agent/vscreen"
 )
 
 func TestSession_WriteAndRead(t *testing.T) {
@@ -241,5 +244,57 @@ func TestSession_NaturalExitWritesSnapshot(t *testing.T) {
 	}
 	if !bytes.Contains(data, []byte("natural-exit-marker")) {
 		t.Errorf("snapshot missing expected output; got %q", data)
+	}
+}
+
+// A resumed session preloads the prior life's snapshot, then must keep the
+// whole history and still accept input below it.
+func TestSession_PreloadLargeSnapshotAcceptsInput(t *testing.T) {
+	t.Parallel()
+	requirePTY(t)
+
+	const lines = 10000
+	prior := vscreen.New(80, 24)
+	for i := range lines {
+		prior.Feed(fmt.Appendf(nil, "history-%05d\r\n", i))
+	}
+	snap := prior.Snapshot()
+	prior.Close()
+
+	cmd := exec.Command("cat")
+	cmd.SysProcAttr = newSysProcAttr()
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatalf("starting cat: %v", err)
+	}
+	s := newSession("test-preload", "preload", "cat", ptmx, cmd, func([]byte) {}, sessionInit{})
+	t.Cleanup(func() { _ = s.Stop() })
+
+	s.PreloadSnapshot(snap)
+	if err := s.Write([]byte("after-resume\n")); err != nil {
+		t.Fatalf("writing to session: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var replay []byte
+	for {
+		replay = s.Replay()
+		if bytes.Contains(replay, []byte("after-resume")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("input never reached the replay; tail %q", replay[max(0, len(replay)-200):])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	first := bytes.Index(replay, []byte("history-00000"))
+	last := bytes.Index(replay, fmt.Appendf(nil, "history-%05d", lines-1))
+	input := bytes.Index(replay, []byte("after-resume"))
+	if first < 0 || last < 0 {
+		t.Fatalf("preloaded history lost: first=%d last=%d", first, last)
+	}
+	if first >= last || last >= input {
+		t.Errorf("want history then input; first=%d last=%d input=%d", first, last, input)
 	}
 }
