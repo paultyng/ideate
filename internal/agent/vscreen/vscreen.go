@@ -153,10 +153,6 @@ func (b *Buffer) Feed(p []byte) {
 // writeSnapshotLocked writes the current snapshot to snapshotPath using an
 // atomic temp+rename. Must be called with b.mu held. Resets chunksSinceWrite
 // and lastWriteAt on success; on failure it only logs (best-effort).
-//
-// The raw render() bytes are written as-is; fixSnapshot is applied on read
-// (ReadSnapshot) and on in-process Snapshot(), matching how the live
-// terminal-render path works.
 func (b *Buffer) writeSnapshotLocked() {
 	if b.snapshotPath == "" {
 		return
@@ -213,7 +209,7 @@ func atomicWriteFile(path string, data []byte) error {
 func (b *Buffer) Snapshot() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return fixSnapshot(b.emu.render())
+	return b.emu.render()
 }
 
 // Resize updates the emulator's dimensions. Should be called whenever the
@@ -262,8 +258,8 @@ func (b *Buffer) Close() {
 	b.mu.Unlock()
 }
 
-// ReadSnapshot reads the persisted snapshot file at path and applies
-// fixSnapshot to produce bytes suitable for streaming into xterm.js.
+// ReadSnapshot reads the persisted snapshot file at path for streaming into
+// xterm.js.
 // Returns (nil, nil) when the file does not exist.
 func ReadSnapshot(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
@@ -273,5 +269,5 @@ func ReadSnapshot(path string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("reading snapshot: %w", err)
 	}
-	return fixSnapshot(data), nil
+	return data, nil
 }

@@ -98,6 +98,3 @@ func (e *emulator) close() {
 	e.fmt.Close()
 	e.term.Close()
 }
-
-// fixSnapshot is the identity: libghostty emits OSC 8 in spec order.
-func fixSnapshot(in []byte) []byte { return in }
