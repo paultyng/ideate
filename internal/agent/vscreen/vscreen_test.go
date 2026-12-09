@@ -541,3 +541,30 @@ func TestResize_ReflowRoundTrip(t *testing.T) {
 		t.Errorf("after 120->40->120\n got: %q\nwant: %q", got, lines)
 	}
 }
+
+// A session stays reachable after its drain loop closes the buffer, so
+// every method must stay safe and Snapshot/Dimensions must keep reporting
+// the final state.
+func TestBuffer_AfterClose(t *testing.T) {
+	t.Parallel()
+	b := New(100, 30)
+	b.Feed([]byte("final-state marker\r\n"))
+	want := b.Snapshot()
+	b.Close()
+
+	if got := b.Snapshot(); !bytes.Equal(got, want) {
+		t.Errorf("Snapshot after Close = %d bytes, want the %d-byte final snapshot", len(got), len(want))
+	}
+	if c, r := b.Dimensions(); c != 100 || r != 30 {
+		t.Errorf("Dimensions after Close = %dx%d, want 100x30", c, r)
+	}
+	b.Feed([]byte("late bytes\r\n"))
+	b.Resize(40, 10)
+	if got := b.CellContentAt(0, 0); got != "" {
+		t.Errorf("CellContentAt after Close = %q, want empty", got)
+	}
+	if got := b.Snapshot(); !bytes.Equal(got, want) {
+		t.Errorf("Feed/Resize after Close changed the snapshot")
+	}
+	b.Close()
+}
