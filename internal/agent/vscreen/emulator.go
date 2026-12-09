@@ -1,5 +1,3 @@
-//go:build ghostty
-
 package vscreen
 
 import (

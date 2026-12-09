@@ -1,8 +1,7 @@
 // Package vscreen wraps a terminal emulator with a mutex so PTY drain goroutines
 // can feed bytes concurrently with replay-snapshot reads from binding calls.
 //
-// The default backend is charmbracelet/x/vt (vscreen_charm.go). Building with
-// the ghostty tag swaps in libghostty-vt (vscreen_ghostty.go).
+// The emulator is libghostty-vt (emulator.go).
 //
 // Each session gets one [Buffer]. The PTY drain loop calls [Buffer.Feed] for
 // every chunk; the binding's replay path calls [Buffer.Snapshot] to get a

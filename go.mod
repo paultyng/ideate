@@ -4,7 +4,6 @@ go 1.27.4
 
 require (
 	connectrpc.com/connect v1.21.1
-	github.com/charmbracelet/x/vt v0.0.0-20260531005911-0ca8ababeab2
 	github.com/creack/pty v1.1.24
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-git/go-billy/v6 v6.0.0-beta.1
@@ -32,7 +31,6 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
 	github.com/charmbracelet/ultraviolet v0.0.0-20260703014108-f5a850f9c2b7 // indirect
 	github.com/charmbracelet/x/ansi v0.11.7 // indirect
-	github.com/charmbracelet/x/exp/ordered v0.1.0 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
@@ -87,5 +85,3 @@ require (
 )
 
 tool github.com/paultyng/testagent
-
-replace github.com/charmbracelet/x/vt => github.com/toller892/x/vt v0.0.0-20260601191830-4fbcadcb407e

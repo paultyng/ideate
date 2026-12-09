@@ -442,5 +442,5 @@ Config is re-read on every Claude session start or resume. Edits to `config.json
 - Tests should verify actual rendered content (not just element visibility) — check text, data, sidebar items.
 - Go backend: unit tests for model/store logic, integration tests with real filesystem (`t.TempDir()`).
 - `task test:ui` runs all Playwright tests against `wails dev` (builds testagent, starts server, runs tests, cleans up).
-- `go test ./...` runs all Go tests.
+- `task test` runs all Go tests. It fetches libghostty-vt first; raw `go` commands need `PKG_CONFIG=$PWD/third_party/libghostty-vt/pkg-config`.
 - **Manual test plan**: [TESTPLAN.md](TESTPLAN.md) tracks scenarios that require human verification.

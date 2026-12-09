@@ -538,9 +538,6 @@ func plainRows(b *Buffer) []string {
 // narrow width.
 func TestResize_ReflowRoundTrip(t *testing.T) {
 	t.Parallel()
-	if !backendReflows {
-		t.Skip("charm vt backend truncates on shrink instead of reflowing")
-	}
 	a, bb, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	lines := []string{a + a + a[:20], bb + bb, c, "short"}
 	b := New(120, 6)
