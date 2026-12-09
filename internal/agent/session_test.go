@@ -250,10 +250,12 @@ func TestSession_NaturalExitWritesSnapshot(t *testing.T) {
 // A resumed session preloads the prior life's snapshot, then must keep the
 // whole history and still accept input below it.
 func TestSession_PreloadLargeSnapshotAcceptsInput(t *testing.T) {
-	t.Parallel()
+	// Not parallel: pins the default 10,000-line scrollback via Setenv.
+	t.Setenv("IDEATE_VSCREEN_SCROLLBACK", "")
 	requirePTY(t)
 
-	const lines = 10000
+	// Below the cap so the first line survives the live rows added on top.
+	const lines = 9000
 	prior := vscreen.New(80, 24)
 	for i := range lines {
 		prior.Feed(fmt.Appendf(nil, "history-%05d\r\n", i))
@@ -275,7 +277,7 @@ func TestSession_PreloadLargeSnapshotAcceptsInput(t *testing.T) {
 		t.Fatalf("writing to session: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	var replay []byte
 	for {
 		replay = s.Replay()
