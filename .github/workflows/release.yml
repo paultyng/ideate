@@ -42,6 +42,13 @@ jobs:
           p12-password: ${{ secrets.APPLE_CERT_PASSWORD }}
           keychain-password: ${{ secrets.KEYCHAIN_PASSWORD }}
 
+      # cgo needs libghostty-vt before anything compiles Go (wails generate,
+      # lint, test, build). The task verifies the pinned SHA-256.
+      - name: Fetch libghostty-vt
+        run: |
+          task vscreen:ghostty:fetch
+          echo "PKG_CONFIG=$PWD/third_party/libghostty-vt/pkg-config" >> "$GITHUB_ENV"
+
       - name: Install frontend deps
         run: cd frontend && npm ci
 

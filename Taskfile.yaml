@@ -3,6 +3,12 @@ version: "3"
 # .env is loaded per-task (release:sign, release:notarize). Avoids leaking
 # secrets into the env of unrelated tasks (test, build, dev, lint).
 
+# go.mitchellh.com/libghostty links via `#cgo pkg-config`; point cgo at the
+# stand-in written by vscreen:ghostty:fetch. Tasks that compile Go depend on
+# that task.
+env:
+  PKG_CONFIG: '{{.ROOT_DIR}}/third_party/libghostty-vt/pkg-config'
+
 tasks:
   build:testagent:
     desc: Build the testagent binary from the github.com/paultyng/testagent module (declared via the `tool` directive in go.mod).
@@ -56,6 +62,7 @@ tasks:
     dir: cmd/ideate
     deps:
       - frontend:dist
+      - vscreen:ghostty:fetch
     env:
       IDEATE_CONFIG_DIR: "{{.ROOT_DIR}}/.ideate-dev"
       IDEATE_IDEAS_DIR: "{{.ROOT_DIR}}/.ideate-dev/ideas"
@@ -76,6 +83,7 @@ tasks:
     dir: cmd/ideate
     deps:
       - frontend:dist
+      - vscreen:ghostty:fetch
     env:
       IDEATE_LOG_DIR: "{{.ROOT_DIR}}/logs"
       IDEATE_CAPTURE_DIR: "{{.ROOT_DIR}}/logs/captures"
@@ -87,6 +95,8 @@ tasks:
 
   cli:
     desc: Run CLI subcommand against .ideate-dev (e.g. task cli -- status)
+    deps:
+      - vscreen:ghostty:fetch
     env:
       IDEATE_CONFIG_DIR: "{{.ROOT_DIR}}/.ideate-dev"
       IDEATE_IDEAS_DIR: "{{.ROOT_DIR}}/.ideate-dev/ideas"
@@ -96,6 +106,8 @@ tasks:
 
   cli:user:
     desc: Run CLI subcommand against your real user data (e.g. task cli:user -- status)
+    deps:
+      - vscreen:ghostty:fetch
     cmds:
       - mkdir -p logs
       - echo "[cli:user] using OS-default config + ideas dirs (no IDEATE_*_DIR overrides)"
@@ -104,6 +116,8 @@ tasks:
   build:
     desc: Build production binary
     dir: cmd/ideate
+    deps:
+      - vscreen:ghostty:fetch
     vars:
       # Full git-describe goes into the in-app version (ldflags) — carries
       # commit hash + dirty flag so support reports point at a specific build.
@@ -124,6 +138,8 @@ tasks:
   build:debug:
     desc: Build with debug info
     dir: cmd/ideate
+    deps:
+      - vscreen:ghostty:fetch
     vars:
       VERSION:
         sh: git describe --tags --always --dirty 2>/dev/null || echo dev
@@ -201,12 +217,14 @@ tasks:
       - xcrun stapler validate "dist/Ideate-{{.VERSION}}-arm64.dmg"
 
   vscreen:ghostty:fetch:
-    desc: 'Download, verify and unpack the prebuilt libghostty-vt into third_party/ for `-tags ghostty` builds. Then export PKG_CONFIG={{.ROOT_DIR}}/third_party/libghostty-vt/pkg-config.'
+    desc: 'Download, verify and unpack the prebuilt libghostty-vt into third_party/. Skipped when the unpacked copy matches the pinned hash.'
+    run: once
     vars:
       GHOSTTY_VT_VERSION: 1.0.2
       GHOSTTY_VT_SHA256: 15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6
       DEST: '{{.ROOT_DIR}}/third_party/libghostty-vt'
     status:
+      - test "$(cat "{{.DEST}}/.sha256" 2>/dev/null)" = "{{.GHOSTTY_VT_SHA256}}"
       - test -f "{{.DEST}}/ghostty-vt.xcframework/macos-arm64_x86_64/libghostty-vt.a"
       - test -x "{{.DEST}}/pkg-config"
     cmds:
@@ -233,9 +251,13 @@ tasks:
         esac
         EOF
         chmod +x "{{.DEST}}/pkg-config"
+      # Written last: records that this unpacked copy came from the pinned zip.
+      - echo "{{.GHOSTTY_VT_SHA256}}" > "{{.DEST}}/.sha256"
 
   test:
     desc: Run Go tests with the race detector
+    deps:
+      - vscreen:ghostty:fetch
     cmds:
       - go test -race ./...
       - go test -tags bindings ./internal/config/
@@ -243,6 +265,8 @@ tasks:
 
   lint:
     desc: Run Go linter
+    deps:
+      - vscreen:ghostty:fetch
     cmd: golangci-lint run ./...
 
   lint:frontend:
@@ -338,6 +362,7 @@ tasks:
       TEST_DIFF_REPO: '{{.TEST_DIFF_REPO}}'
     deps:
       - build:testagent
+      - vscreen:ghostty:fetch
     cmds:
       - mkdir -p logs
       - |
