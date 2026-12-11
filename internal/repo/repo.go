@@ -500,7 +500,9 @@ func isDirty(ctx context.Context, dir string) (bool, error) {
 	}
 	ignored, err := onlyIgnoredUntracked(wt, canonical, st)
 	if err != nil {
-		return false, err
+		// Unknown ignore state: false dirty blocks an archive, false clean
+		// deletes work.
+		return true, nil
 	}
 	return !ignored, nil
 }

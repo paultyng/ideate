@@ -329,6 +329,9 @@ func (s *IdeaService) Archive(ctx context.Context, slug string, force bool) (*mo
 	}
 	var dirty []string
 	for _, l := range links {
+		if l.StatusErr != "" && !force {
+			return nil, fmt.Errorf("cannot read status of worktree %s (treating as dirty): %s", l.Name, l.StatusErr)
+		}
 		if l.Dirty {
 			dirty = append(dirty, l.Name)
 		}

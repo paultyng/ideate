@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1185,5 +1186,73 @@ func TestService_Archive_SkipsWorktreeWithMissingMetadata(t *testing.T) {
 	}
 	if got.Status != model.StatusArchived {
 		t.Errorf("Status = %q, want archived", got.Status)
+	}
+}
+
+// Invariant: archive never deletes a worktree holding work git would show.
+func TestService_Archive_RefusesWhenDirtyStateUncertain(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, canonical, worktree string)
+	}{
+		{"dotfile exclude must not hide src/work.go", func(t *testing.T, c, wt string) {
+			writeTestFile(t, filepath.Join(c, ".git", "info", "exclude"), ".*\n")
+			writeTestFile(t, filepath.Join(wt, "src", "work.go"), "work")
+		}},
+		{"oversized info/exclude line", func(t *testing.T, c, wt string) {
+			writeTestFile(t, filepath.Join(c, ".git", "info", "exclude"), strings.Repeat("a", 70*1024)+"\n")
+			writeTestFile(t, filepath.Join(wt, "src", "work.go"), "work")
+		}},
+		{"unreadable nested .gitignore", func(t *testing.T, _, wt string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores file modes")
+			}
+			writeTestFile(t, filepath.Join(wt, "src", ".gitignore"), "x\n")
+			if err := os.Chmod(filepath.Join(wt, "src", ".gitignore"), 0); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(wt, "src", "work.go"), "work")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			svc, ideasDir := newTestServiceWithCoord(t, &stubCoord{})
+			idea := &model.Idea{Name: "uncertain dirty", Status: model.StatusActive}
+			if err := svc.Create(ctx, idea); err != nil {
+				t.Fatal(err)
+			}
+			repoDir := t.TempDir()
+			initTestRepoForService(t, repoDir, "https://github.com/example/uncertain.git")
+			if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "r", false); err != nil {
+				t.Fatal(err)
+			}
+			wt := filepath.Join(ideasDir, idea.Slug, "repos", "r")
+			tc.setup(t, repoDir, wt)
+
+			if _, err := svc.Archive(ctx, idea.Slug, false); err == nil {
+				t.Fatal("Archive succeeded; want refusal")
+			}
+			if _, err := os.Stat(filepath.Join(wt, "src", "work.go")); err != nil {
+				t.Errorf("work file lost: %v", err)
+			}
+		})
+	}
+}
+
+func writeTestFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

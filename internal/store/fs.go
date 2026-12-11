@@ -1150,6 +1150,10 @@ func (s *FSStore) ListRepos(ctx context.Context, slug string) ([]RepoLink, error
 			rl.Ahead = st.Ahead
 			rl.Behind = st.Behind
 			rl.IsDefaultBranch = st.Branch == defaultBranch
+		} else if _, aerr := repo.WorktreeAdmin(wt); !errors.Is(aerr, repo.ErrWorktreeNotOwned) {
+			// Owned but unreadable: Dirty is unknown. Unowned worktrees are
+			// skipped (never deleted) by Archive instead.
+			rl.StatusErr = err.Error()
 		}
 		links = append(links, rl)
 	}

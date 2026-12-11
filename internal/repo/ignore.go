@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/go-git/go-billy/v6"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
+	fmtconfig "github.com/go-git/go-git/v6/plumbing/format/config"
 	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 )
 
@@ -43,7 +45,7 @@ func onlyIgnoredUntracked(wt *git.Worktree, canonical string, st git.Status) (bo
 	scopes := map[string]*gitignore.Scope{"": gitignore.NewScope(append(base, root...))}
 	for path := range st {
 		parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-		scope, err := scopeFor(wt.Filesystem(), scopes, parts[:len(parts)-1])
+		scope, err := scopeFor(wt.Filesystem(), scopes, slices.Clone(parts[:len(parts)-1]))
 		if err != nil {
 			return false, err
 		}
@@ -78,7 +80,14 @@ func scopeFor(fs billy.Filesystem, scopes map[string]*gitignore.Scope, dir []str
 // git's precedence: repo config over user config over system config, falling
 // back to $XDG_CONFIG_HOME/git/ignore (default ~/.config/git/ignore). Missing
 // or unreadable files yield no patterns, as in git.
+//
+// Setups this function cannot resolve exactly (include/includeIf, worktree
+// config, GIT_CONFIG_GLOBAL, an explicitly empty excludesFile) yield no
+// patterns: ignoring fewer files only makes a worktree read dirty.
 func globalExcludePatterns(r *git.Repository) []gitignore.Pattern {
+	if os.Getenv("GIT_CONFIG_GLOBAL") != "" {
+		return nil
+	}
 	home, _ := os.UserHomeDir()
 	xdg := os.Getenv("XDG_CONFIG_HOME")
 	if xdg == "" && home != "" {
@@ -96,15 +105,29 @@ func globalExcludePatterns(r *git.Repository) []gitignore.Pattern {
 		files = append(files, filepath.Join(home, ".gitconfig"))
 	}
 
-	var excludes string
+	var cfgs []*fmtconfig.Config
 	for _, f := range files {
-		if v := configExcludesFile(f); v != "" {
-			excludes = v
+		if cfg := readConfigFile(f); cfg != nil {
+			cfgs = append(cfgs, cfg)
 		}
 	}
-	if cfg, err := r.Config(); err == nil {
-		if v := cfg.Raw.Section("core").Option("excludesfile"); v != "" {
-			excludes = v
+	local, err := r.Config()
+	if err != nil {
+		return nil
+	}
+	cfgs = append(cfgs, local.Raw)
+
+	var excludes string
+	for _, c := range cfgs {
+		if c.HasSection("include") || c.HasSection("includeIf") ||
+			(c.HasSection("extensions") && c.Section("extensions").HasOption("worktreeConfig")) {
+			return nil
+		}
+		if core := c.Section("core"); core.HasOption("excludesFile") {
+			excludes = core.Option("excludesFile")
+			if excludes == "" {
+				return nil
+			}
 		}
 	}
 
@@ -121,17 +144,17 @@ func globalExcludePatterns(r *git.Repository) []gitignore.Pattern {
 	return ps
 }
 
-func configExcludesFile(path string) string {
+func readConfigFile(path string) *fmtconfig.Config {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer func() { _ = f.Close() }()
 	cfg, err := config.ReadConfig(f)
 	if err != nil {
-		return ""
+		return nil
 	}
-	return cfg.Raw.Section("core").Option("excludesfile")
+	return cfg.Raw
 }
 
 // readPatternFile parses a gitignore-format file rooted at the worktree top.
