@@ -472,12 +472,13 @@ func branchName(_ context.Context, dir string) (string, error) {
 }
 
 // isDirty reports whether the working tree has any uncommitted changes
-// (modified, staged, or untracked tracked files). Mirrors `git status
-// --porcelain` returning non-empty. The linked-worktree Status bugs that
+// (modified, staged, or untracked and not ignored). Mirrors `git status
+// --porcelain` returning non-empty, honoring every ignore source git does
+// (see onlyIgnoredUntracked). The linked-worktree Status bugs that
 // motivated the prior shell-out (go-git #1843, #1896) require a bare-repo
 // backing or nested worktrees — neither matches Ideate's layout, verified
 // via the probe_test.go suite.
-func isDirty(_ context.Context, dir string) (bool, error) {
+func isDirty(ctx context.Context, dir string) (bool, error) {
 	r, err := openRepo(dir)
 	if err != nil {
 		return false, err
@@ -490,7 +491,18 @@ func isDirty(_ context.Context, dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return !st.IsClean(), nil
+	if st.IsClean() {
+		return false, nil
+	}
+	canonical, err := Canonical(ctx, dir)
+	if err != nil {
+		return false, err
+	}
+	ignored, err := onlyIgnoredUntracked(wt, canonical, st)
+	if err != nil {
+		return false, err
+	}
+	return !ignored, nil
 }
 
 // aheadBehind compares HEAD against its upstream. Returns (0, 0, nil) when no
