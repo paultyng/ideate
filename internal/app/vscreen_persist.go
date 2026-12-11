@@ -60,6 +60,10 @@ type vscreenSnapshotMeta struct {
 func (a *App) persistVscreenSnapshots() {
 	entries := a.coordinator.SnapshotAllRunningForPersistence()
 	for _, e := range entries {
+		// An empty render must not overwrite a snapshot already on disk.
+		if len(e.Snapshot) == 0 {
+			continue
+		}
 		runner := a.coordinator.GetRunner(e.AgentType)
 		if runner == nil {
 			continue

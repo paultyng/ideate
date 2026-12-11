@@ -348,18 +348,7 @@ func TestBuffer_Snapshot_MainScreen_NoCursorEscapeAppended(t *testing.T) {
 }
 
 // OSC 8 hyperlinks must round-trip through Feed+Snapshot with URL and
-// params in the correct slots. charmbracelet/x/vt's handleHyperlink
-// stores parts[1] (the params slot) into Link.URL and parts[2] (the
-// URI slot) into Link.Params; without our fixOSC8Swap workaround in
-// Snapshot, the bytes come out with the two slots swapped — xterm
-// would then see a link with an empty URI and render styled-but-
-// unclickable text. See the fixOSC8Swap comment in vscreen.go.
-//
-// If this test fails after a vt dep bump with "want zero-params form
-// got non-empty params slot", the upstream fix (charmbracelet/x#868)
-// has landed and our workaround now produces double-swapped output.
-// Delete fixOSC8Swap (and this test's expectation; replace with a
-// simpler "URI in URI slot" check that passes either way).
+// params in the correct slots; swapped slots render as an unclickable link.
 func TestBuffer_Snapshot_OSC8_RoundtripsWithCorrectSlots(t *testing.T) {
 	t.Parallel()
 	b := New(80, 24)
@@ -387,8 +376,7 @@ func TestBuffer_Snapshot_OSC8_RoundtripsWithCorrectSlots(t *testing.T) {
 
 // TestBuffer_Snapshot_PersistOnStop: write some chunks, close the buffer,
 // assert the snapshot file exists and ReadSnapshot returns bytes matching
-// Buffer.Snapshot(). On-disk bytes are raw (no fixOSC8Swap); ReadSnapshot
-// applies the swap on read, matching Snapshot()'s output.
+// Buffer.Snapshot().
 func TestBuffer_Snapshot_PersistOnStop(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -404,8 +392,6 @@ func TestBuffer_Snapshot_PersistOnStop(t *testing.T) {
 	if _, err := os.Stat(snapPath); err != nil {
 		t.Fatalf("snapshot file not written on Close: %v", err)
 	}
-	// ReadSnapshot applies fixOSC8Swap on read; Snapshot() also applies it.
-	// Both paths must produce the same bytes.
 	got, err := ReadSnapshot(snapPath)
 	if err != nil {
 		t.Fatalf("ReadSnapshot: %v", err)
@@ -489,7 +475,7 @@ func TestBuffer_Snapshot_PeriodicPersist_ByTime(t *testing.T) {
 	}
 }
 
-// TestReadSnapshot applies fixOSC8Swap and returns (nil, nil) for a
+// TestReadSnapshot round-trips a written file and returns (nil, nil) for a
 // missing file.
 func TestReadSnapshot(t *testing.T) {
 	t.Parallel()
@@ -513,7 +499,6 @@ func TestReadSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadSnapshot err: %v", err)
 	}
-	// fixOSC8Swap is idempotent on content that has no OSC8 links.
 	if !bytes.Equal(got, want) {
 		t.Errorf("ReadSnapshot = %q, want %q", got, want)
 	}
@@ -538,9 +523,6 @@ func plainRows(b *Buffer) []string {
 // narrow width.
 func TestResize_ReflowRoundTrip(t *testing.T) {
 	t.Parallel()
-	if !backendReflows {
-		t.Skip("charm vt backend truncates on shrink instead of reflowing")
-	}
 	a, bb, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	lines := []string{a + a + a[:20], bb + bb, c, "short"}
 	b := New(120, 6)
@@ -557,5 +539,41 @@ func TestResize_ReflowRoundTrip(t *testing.T) {
 	b.Resize(120, 6)
 	if got := plainRows(b); !slices.Equal(got, lines) {
 		t.Errorf("after 120->40->120\n got: %q\nwant: %q", got, lines)
+	}
+}
+
+// A session stays reachable after its drain loop closes the buffer, so
+// every method must stay safe and Snapshot/Dimensions must keep reporting
+// the final state.
+func TestBuffer_AfterClose(t *testing.T) {
+	t.Parallel()
+	b := New(100, 30)
+	b.Feed([]byte("final-state marker\r\n"))
+	want := b.Snapshot()
+	b.Close()
+
+	if got := b.Snapshot(); !bytes.Equal(got, want) {
+		t.Errorf("Snapshot after Close = %d bytes, want the %d-byte final snapshot", len(got), len(want))
+	}
+	if c, r := b.Dimensions(); c != 100 || r != 30 {
+		t.Errorf("Dimensions after Close = %dx%d, want 100x30", c, r)
+	}
+	b.Feed([]byte("late bytes\r\n"))
+	b.Resize(40, 10)
+	if got := b.CellContentAt(0, 0); got != "" {
+		t.Errorf("CellContentAt after Close = %q, want empty", got)
+	}
+	if got := b.Snapshot(); !bytes.Equal(got, want) {
+		t.Errorf("Feed/Resize after Close changed the snapshot")
+	}
+	b.Close()
+}
+
+func TestClampDim(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[int]uint16{-1: 1, 0: 1, 1: 1, 80: 80, 65535: 65535, 65536: 65535, 1 << 40: 65535} {
+		if got := clampDim(in); got != want {
+			t.Errorf("clampDim(%d) = %d, want %d", in, got, want)
+		}
 	}
 }

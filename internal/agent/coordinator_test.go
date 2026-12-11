@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/creack/pty"
 )
 
 func buildTestAgent(t *testing.T) string {
@@ -456,5 +458,44 @@ func TestCoordinator_StartExitThenRestart(t *testing.T) {
 	}
 	if !coord.IsRunning("again-uuid") {
 		t.Error("restarted session not running")
+	}
+}
+
+// Shutdown persistence can run after a session's drain loop closed its
+// screen but before the coordinator dropped it; the entry must still carry
+// the final screen, not empty bytes.
+func TestCoordinator_SnapshotForPersistenceAfterScreenClose(t *testing.T) {
+	t.Parallel()
+	requirePTY(t)
+
+	cmd := exec.Command("sh", "-c", "printf 'persist-after-close\\r\\n'; sleep 0.1")
+	cmd.SysProcAttr = newSysProcAttr()
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatalf("starting sh: %v", err)
+	}
+	s := newSession("closed-screen", "closed", "testagent", ptmx, cmd, func([]byte) {}, sessionInit{})
+	select {
+	case <-s.Wait():
+	case <-time.After(10 * time.Second):
+		t.Fatal("session did not exit")
+	}
+
+	coord := NewCoordinator(t.TempDir())
+	coord.mu.Lock()
+	coord.sessions["closed-screen"] = s
+	coord.sessionMetas["closed-screen"] = SessionMeta{AgentType: "testagent"}
+	coord.mu.Unlock()
+
+	entries := coord.SnapshotAllRunningForPersistence()
+	if len(entries) != 1 {
+		t.Fatalf("got %d entries, want 1", len(entries))
+	}
+	e := entries[0]
+	if !bytes.Contains(e.Snapshot, []byte("persist-after-close")) {
+		t.Errorf("snapshot of closed screen lost the final output: %q", e.Snapshot)
+	}
+	if e.Cols != 80 || e.Rows != 24 {
+		t.Errorf("dims of closed screen = %dx%d, want 80x24", e.Cols, e.Rows)
 	}
 }

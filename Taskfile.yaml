@@ -3,6 +3,22 @@ version: "3"
 # .env is loaded per-task (release:sign, release:notarize). Avoids leaking
 # secrets into the env of unrelated tasks (test, build, dev, lint).
 
+vars:
+  GHOSTTY_VT_VERSION: 1.0.2
+  GHOSTTY_VT_SHA256: 15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6
+  GHOSTTY_VT_LIB: '{{.ROOT_DIR}}/third_party/libghostty-vt-{{.GHOSTTY_VT_VERSION}}/ghostty-vt.xcframework/macos-arm64_x86_64'
+
+# libghostty-vt flags go through CGO_* because Go's build cache keys on them;
+# it ignores pkg-config output, so a stand-in leaked stale paths across
+# checkouts. The binding's `#cgo pkg-config` still runs pkg-config: `true`
+# answers it with no flags. -O2 -g keeps cgo's defaults. Tasks that compile
+# Go depend on vscreen:ghostty:fetch.
+env:
+  # macOS-only: a Linux wails build needs real pkg-config (webkit2gtk), so scope this per-OS then.
+  PKG_CONFIG: 'true'
+  CGO_CFLAGS: '-O2 -g -I{{.GHOSTTY_VT_LIB}}/Headers'
+  CGO_LDFLAGS: '-O2 -g {{.GHOSTTY_VT_LIB}}/libghostty-vt.a'
+
 tasks:
   build:testagent:
     desc: Build the testagent binary from the github.com/paultyng/testagent module (declared via the `tool` directive in go.mod).
@@ -56,6 +72,7 @@ tasks:
     dir: cmd/ideate
     deps:
       - frontend:dist
+      - vscreen:ghostty:fetch
     env:
       IDEATE_CONFIG_DIR: "{{.ROOT_DIR}}/.ideate-dev"
       IDEATE_IDEAS_DIR: "{{.ROOT_DIR}}/.ideate-dev/ideas"
@@ -76,6 +93,7 @@ tasks:
     dir: cmd/ideate
     deps:
       - frontend:dist
+      - vscreen:ghostty:fetch
     env:
       IDEATE_LOG_DIR: "{{.ROOT_DIR}}/logs"
       IDEATE_CAPTURE_DIR: "{{.ROOT_DIR}}/logs/captures"
@@ -87,6 +105,8 @@ tasks:
 
   cli:
     desc: Run CLI subcommand against .ideate-dev (e.g. task cli -- status)
+    deps:
+      - vscreen:ghostty:fetch
     env:
       IDEATE_CONFIG_DIR: "{{.ROOT_DIR}}/.ideate-dev"
       IDEATE_IDEAS_DIR: "{{.ROOT_DIR}}/.ideate-dev/ideas"
@@ -96,6 +116,8 @@ tasks:
 
   cli:user:
     desc: Run CLI subcommand against your real user data (e.g. task cli:user -- status)
+    deps:
+      - vscreen:ghostty:fetch
     cmds:
       - mkdir -p logs
       - echo "[cli:user] using OS-default config + ideas dirs (no IDEATE_*_DIR overrides)"
@@ -104,6 +126,8 @@ tasks:
   build:
     desc: Build production binary
     dir: cmd/ideate
+    deps:
+      - vscreen:ghostty:fetch
     vars:
       # Full git-describe goes into the in-app version (ldflags) — carries
       # commit hash + dirty flag so support reports point at a specific build.
@@ -124,6 +148,8 @@ tasks:
   build:debug:
     desc: Build with debug info
     dir: cmd/ideate
+    deps:
+      - vscreen:ghostty:fetch
     vars:
       VERSION:
         sh: git describe --tags --always --dirty 2>/dev/null || echo dev
@@ -201,41 +227,43 @@ tasks:
       - xcrun stapler validate "dist/Ideate-{{.VERSION}}-arm64.dmg"
 
   vscreen:ghostty:fetch:
-    desc: 'Download, verify and unpack the prebuilt libghostty-vt into third_party/ for `-tags ghostty` builds. Then export PKG_CONFIG={{.ROOT_DIR}}/third_party/libghostty-vt/pkg-config.'
+    desc: 'Download, verify and unpack the prebuilt libghostty-vt into third_party/. Skipped when the unpacked copy matches the pinned hash.'
+    run: once
     vars:
-      GHOSTTY_VT_VERSION: 1.0.2
-      GHOSTTY_VT_SHA256: 15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6
-      DEST: '{{.ROOT_DIR}}/third_party/libghostty-vt'
+      DEST: '{{.ROOT_DIR}}/third_party/libghostty-vt-{{.GHOSTTY_VT_VERSION}}'
     status:
-      - test -f "{{.DEST}}/ghostty-vt.xcframework/macos-arm64_x86_64/libghostty-vt.a"
-      - test -x "{{.DEST}}/pkg-config"
+      - test "$(cat "{{.DEST}}/.sha256" 2>/dev/null)" = "{{.GHOSTTY_VT_SHA256}}"
+      - test -f "{{.GHOSTTY_VT_LIB}}/libghostty-vt.a"
     cmds:
+      # Unpacks into a sibling stage dir and moves it into place, so a failed
+      # fetch never leaves a partial DEST. The stamp marks a verified copy.
       - |
         set -e
         zip="ghostty-vt-{{.GHOSTTY_VT_VERSION}}.xcframework.zip"
+        mkdir -p "{{.ROOT_DIR}}/third_party"
         tmp="$(mktemp -d)"
-        curl -fsSL -o "$tmp/$zip" "https://release.files.ghostty.org/libghostty-vt/{{.GHOSTTY_VT_VERSION}}/$zip"
+        stage="$(mktemp -d "{{.DEST}}.tmp.XXXXXX")"
+        trap 'rm -rf "$tmp" "$stage"' EXIT
+        curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/$zip" "https://release.files.ghostty.org/libghostty-vt/{{.GHOSTTY_VT_VERSION}}/$zip"
         echo "{{.GHOSTTY_VT_SHA256}}  $tmp/$zip" | shasum -a 256 -c -
+        unzip -q "$tmp/$zip" -d "$stage"
+        echo "{{.GHOSTTY_VT_SHA256}}" > "$stage/.sha256"
         rm -rf "{{.DEST}}"
-        mkdir -p "{{.DEST}}"
-        unzip -q "$tmp/$zip" -d "{{.DEST}}"
-        rm -rf "$tmp"
-      # go.mitchellh.com/libghostty links via `#cgo pkg-config`. The
-      # xcframework ships no .pc file, and pkg-config itself may be absent,
-      # so emit a stand-in that answers cgo's --cflags/--libs queries.
+        mv "$stage" "{{.DEST}}"
+
+  vscreen:ghostty:env:
+    desc: 'Print the cgo env for libghostty-vt as NAME=value lines (CI appends them to $GITHUB_ENV).'
+    silent: true
+    cmds:
       - |
-        lib="{{.DEST}}/ghostty-vt.xcframework/macos-arm64_x86_64"
-        cat > "{{.DEST}}/pkg-config" <<EOF
-        #!/bin/sh
-        case " \$* " in
-          *" --cflags "*) echo "-I$lib/Headers" ;;
-          *" --libs "*) echo "$lib/libghostty-vt.a" ;;
-        esac
-        EOF
-        chmod +x "{{.DEST}}/pkg-config"
+        echo "PKG_CONFIG=$PKG_CONFIG"
+        echo "CGO_CFLAGS=$CGO_CFLAGS"
+        echo "CGO_LDFLAGS=$CGO_LDFLAGS"
 
   test:
     desc: Run Go tests with the race detector
+    deps:
+      - vscreen:ghostty:fetch
     cmds:
       - go test -race ./...
       - go test -tags bindings ./internal/config/
@@ -243,6 +271,8 @@ tasks:
 
   lint:
     desc: Run Go linter
+    deps:
+      - vscreen:ghostty:fetch
     cmd: golangci-lint run ./...
 
   lint:frontend:
@@ -338,6 +368,7 @@ tasks:
       TEST_DIFF_REPO: '{{.TEST_DIFF_REPO}}'
     deps:
       - build:testagent
+      - vscreen:ghostty:fetch
     cmds:
       - mkdir -p logs
       - |

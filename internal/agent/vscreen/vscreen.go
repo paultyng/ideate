@@ -1,8 +1,7 @@
 // Package vscreen wraps a terminal emulator with a mutex so PTY drain goroutines
 // can feed bytes concurrently with replay-snapshot reads from binding calls.
 //
-// The default backend is charmbracelet/x/vt (vscreen_charm.go). Building with
-// the ghostty tag swaps in libghostty-vt (vscreen_ghostty.go).
+// The emulator is libghostty-vt (emulator.go).
 //
 // Each session gets one [Buffer]. The PTY drain loop calls [Buffer.Feed] for
 // every chunk; the binding's replay path calls [Buffer.Snapshot] to get a
@@ -83,6 +82,13 @@ type Buffer struct {
 	emu    *emulator
 	closed bool // guarded by mu; makes Close idempotent
 
+	// final and finalCols/finalRows hold the state rendered at Close.
+	// Callers can still reach a closed buffer (the coordinator drops a
+	// session after its drain loop closes the screen), so Snapshot and
+	// Dimensions keep answering from these.
+	final                []byte
+	finalCols, finalRows int
+
 	// snapshotPath is the target file for periodic + on-close disk
 	// persistence. Empty means no persistence. Injected via
 	// SetSnapshotPath from the session construction site.
@@ -139,6 +145,9 @@ func (b *Buffer) Feed(p []byte) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
 	b.emu.write(p)
 
 	if b.snapshotPath == "" {
@@ -147,22 +156,17 @@ func (b *Buffer) Feed(p []byte) {
 	b.chunksSinceWrite++
 	now := b.clock()
 	if b.chunksSinceWrite >= snapshotChunkThreshold || now.Sub(b.lastWriteAt) >= snapshotTimeThreshold {
-		b.writeSnapshotLocked()
+		b.writeSnapshotLocked(b.emu.render())
 	}
 }
 
-// writeSnapshotLocked writes the current snapshot to snapshotPath using an
-// atomic temp+rename. Must be called with b.mu held. Resets chunksSinceWrite
+// writeSnapshotLocked writes data to snapshotPath using an atomic
+// temp+rename. Must be called with b.mu held. Resets chunksSinceWrite
 // and lastWriteAt on success; on failure it only logs (best-effort).
-//
-// The raw render() bytes are written as-is; fixSnapshot is applied on read
-// (ReadSnapshot) and on in-process Snapshot(), matching how the live
-// terminal-render path works.
-func (b *Buffer) writeSnapshotLocked() {
+func (b *Buffer) writeSnapshotLocked(data []byte) {
 	if b.snapshotPath == "" {
 		return
 	}
-	data := b.emu.render()
 	path := b.snapshotPath
 	b.chunksSinceWrite = 0
 	b.lastWriteAt = b.clock()
@@ -214,7 +218,10 @@ func atomicWriteFile(path string, data []byte) error {
 func (b *Buffer) Snapshot() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return fixSnapshot(b.emu.render())
+	if b.closed {
+		return b.final
+	}
+	return b.emu.render()
 }
 
 // Resize updates the emulator's dimensions. Should be called whenever the
@@ -226,6 +233,9 @@ func (b *Buffer) Resize(cols, rows int) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
 	b.emu.resize(cols, rows)
 }
 
@@ -235,19 +245,26 @@ func (b *Buffer) Resize(cols, rows int) {
 func (b *Buffer) CellContentAt(x, y int) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return ""
+	}
 	return b.emu.cellContentAt(x, y)
 }
 
 // Dimensions returns the current width/height of the visible screen.
-// Test affordance.
 func (b *Buffer) Dimensions() (cols, rows int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return b.finalCols, b.finalRows
+	}
 	return b.emu.dimensions()
 }
 
 // Close persists the final snapshot and releases emulator resources.
-// Safe to call more than once; only the first call does work.
+// Safe to call more than once; only the first call does work. Afterwards
+// Snapshot and Dimensions report the state at Close, and Feed, Resize and
+// CellContentAt are no-ops.
 func (b *Buffer) Close() {
 	b.mu.Lock()
 	if b.closed {
@@ -255,16 +272,21 @@ func (b *Buffer) Close() {
 		return
 	}
 	b.closed = true
+	b.final = b.emu.render()
+	b.finalCols, b.finalRows = b.emu.dimensions()
 	// Persist the final snapshot before closing the emulator so
 	// Task 3a's dormant-session view has something to render even
 	// when the session died unexpectedly (no graceful app shutdown).
-	b.writeSnapshotLocked() // may unlock+relock internally
+	// A failed render must not clobber the last periodic snapshot on disk.
+	if len(b.final) > 0 {
+		b.writeSnapshotLocked(b.final) // may unlock+relock internally
+	}
 	b.emu.close()
 	b.mu.Unlock()
 }
 
-// ReadSnapshot reads the persisted snapshot file at path and applies
-// fixSnapshot to produce bytes suitable for streaming into xterm.js.
+// ReadSnapshot reads the persisted snapshot file at path for streaming into
+// xterm.js.
 // Returns (nil, nil) when the file does not exist.
 func ReadSnapshot(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
@@ -274,5 +296,5 @@ func ReadSnapshot(path string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("reading snapshot: %w", err)
 	}
-	return fixSnapshot(data), nil
+	return data, nil
 }
