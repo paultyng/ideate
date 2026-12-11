@@ -77,6 +77,7 @@ tasks:
       IDEATE_CONFIG_DIR: "{{.ROOT_DIR}}/.ideate-dev"
       IDEATE_IDEAS_DIR: "{{.ROOT_DIR}}/.ideate-dev/ideas"
       IDEATE_CLAUDE_CONFIG_FILE: "{{.ROOT_DIR}}/.ideate-dev/claude.json"
+      IDEATE_CLAUDE_PROJECTS_DIR: "{{.ROOT_DIR}}/.ideate-dev/claude-projects"
       IDEATE_HOOKS_PORT: "34118"
       IDEATE_LOG_DIR: "{{.ROOT_DIR}}/logs"
       IDEATE_CAPTURE_DIR: "{{.ROOT_DIR}}/.ideate-dev/captures"
