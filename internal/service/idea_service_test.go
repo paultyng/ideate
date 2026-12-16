@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/paultyng/ideate/internal/hooks"
 	"github.com/paultyng/ideate/internal/mcp"
 	"github.com/paultyng/ideate/internal/model"
+	"github.com/paultyng/ideate/internal/repo"
 	"github.com/paultyng/ideate/internal/review"
 	"github.com/paultyng/ideate/internal/service"
 	"github.com/paultyng/ideate/internal/store"
@@ -1115,5 +1117,142 @@ func TestService_CleanupOps_AllowedOnArchived(t *testing.T) {
 	}
 	if _, err := svc.DeleteResource(ctx, idea.Slug, "https://example.com/x"); err != nil {
 		t.Errorf("DeleteResource on archived: %v", err)
+	}
+}
+
+// Invariant: archive never deletes a worktree dir whose ownership it cannot
+// prove. A worktree whose admin dir is gone is skipped, kept, and reported;
+// the archive itself succeeds.
+func TestService_Archive_SkipsWorktreeWithMissingMetadata(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	ctx := context.Background()
+	svc, ideasDir := newTestServiceWithCoord(t, &stubCoord{})
+
+	idea := &model.Idea{Name: "archive missing meta", Status: model.StatusActive}
+	if err := svc.Create(ctx, idea); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	initTestRepoForService(t, repoDir, "https://github.com/example/missing-meta.git")
+	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "broken", false); err != nil {
+		t.Fatalf("LinkRepo: %v", err)
+	}
+	// A second, healthy worktree must still be released.
+	repoDir2 := t.TempDir()
+	initTestRepoForService(t, repoDir2, "https://github.com/example/healthy.git")
+	if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir2, "", "healthy", false); err != nil {
+		t.Fatalf("LinkRepo healthy: %v", err)
+	}
+
+	worktreePath := filepath.Join(ideasDir, idea.Slug, "repos", "broken")
+	admin, err := repo.WorktreeAdmin(worktreePath)
+	if err != nil {
+		t.Fatalf("WorktreeAdmin: %v", err)
+	}
+	if err := os.RemoveAll(admin); err != nil {
+		t.Fatal(err)
+	}
+	// Local-only marker the archive must not delete.
+	marker := filepath.Join(worktreePath, "keep.txt")
+	if err := os.WriteFile(marker, []byte("precious"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.Archive(ctx, idea.Slug, false)
+	if err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Errorf("worktree dir contents were deleted: %v", statErr)
+	}
+	if len(report.SkippedRepos) != 1 || report.SkippedRepos[0] != "broken" {
+		t.Errorf("SkippedRepos = %v, want [broken]", report.SkippedRepos)
+	}
+	if len(report.ReleasedRepos) != 1 || report.ReleasedRepos[0].Label != "healthy" {
+		t.Errorf("ReleasedRepos = %v, want only healthy", report.ReleasedRepos)
+	}
+	if _, statErr := os.Stat(filepath.Join(ideasDir, idea.Slug, "repos", "healthy")); !os.IsNotExist(statErr) {
+		t.Errorf("healthy worktree should be gone, stat err = %v", statErr)
+	}
+	got, err := svc.Get(ctx, idea.Slug)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Status != model.StatusArchived {
+		t.Errorf("Status = %q, want archived", got.Status)
+	}
+}
+
+// Invariant: archive never deletes a worktree holding work git would show.
+func TestService_Archive_RefusesWhenDirtyStateUncertain(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, canonical, worktree string)
+	}{
+		{"dotfile exclude must not hide src/work.go", func(t *testing.T, c, wt string) {
+			writeTestFile(t, filepath.Join(c, ".git", "info", "exclude"), ".*\n")
+			writeTestFile(t, filepath.Join(wt, "src", "work.go"), "work")
+		}},
+		{"oversized info/exclude line", func(t *testing.T, c, wt string) {
+			writeTestFile(t, filepath.Join(c, ".git", "info", "exclude"), strings.Repeat("a", 70*1024)+"\n")
+			writeTestFile(t, filepath.Join(wt, "src", "work.go"), "work")
+		}},
+		{"unreadable nested .gitignore", func(t *testing.T, _, wt string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores file modes")
+			}
+			writeTestFile(t, filepath.Join(wt, "src", ".gitignore"), "x\n")
+			if err := os.Chmod(filepath.Join(wt, "src", ".gitignore"), 0); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(wt, "src", "work.go"), "work")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			svc, ideasDir := newTestServiceWithCoord(t, &stubCoord{})
+			idea := &model.Idea{Name: "uncertain dirty", Status: model.StatusActive}
+			if err := svc.Create(ctx, idea); err != nil {
+				t.Fatal(err)
+			}
+			repoDir := t.TempDir()
+			initTestRepoForService(t, repoDir, "https://github.com/example/uncertain.git")
+			if _, err := svc.LinkRepo(ctx, idea.Slug, repoDir, "", "r", false); err != nil {
+				t.Fatal(err)
+			}
+			wt := filepath.Join(ideasDir, idea.Slug, "repos", "r")
+			tc.setup(t, repoDir, wt)
+
+			if _, err := svc.Archive(ctx, idea.Slug, false); err == nil {
+				t.Fatal("Archive succeeded; want refusal")
+			}
+			if _, err := os.Stat(filepath.Join(wt, "src", "work.go")); err != nil {
+				t.Errorf("work file lost: %v", err)
+			}
+		})
+	}
+}
+
+func writeTestFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

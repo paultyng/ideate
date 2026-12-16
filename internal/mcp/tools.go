@@ -1427,9 +1427,11 @@ func (m *Manager) handleArchiveIdea(sessionID string) server.ToolHandlerFunc {
 		}
 
 		m.emit(EventIdeaUpdated, map[string]any{"slug": slug, "status": "archived"})
-		return mcp.NewToolResultText(fmt.Sprintf(
-			"Archived %s (released %d repos)", slug, len(report.ReleasedRepos),
-		)), nil
+		msg := fmt.Sprintf("Archived %s (released %d repos)", slug, len(report.ReleasedRepos))
+		if len(report.SkippedRepos) > 0 {
+			msg += fmt.Sprintf("; skipped (git metadata missing, dir kept): %s", strings.Join(report.SkippedRepos, ", "))
+		}
+		return mcp.NewToolResultText(msg), nil
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/paultyng/ideate/internal/model"
+	"github.com/paultyng/ideate/internal/repo"
 )
 
 func newTestStore(t *testing.T) (*FSStore, string) {
@@ -1391,5 +1392,66 @@ func TestSetSessionReviewActive_RejectsNonRunning(t *testing.T) {
 	err := s.SetSessionReviewActive(ctx, idea.Slug, sess.UUID, "rev-stale")
 	if err == nil {
 		t.Fatal("expected error setting reviewing on stopped session; got nil")
+	}
+}
+
+// Invariant: Delete(force=false) never removes a worktree dir whose status is
+// unreadable or whose ownership cannot be proven.
+func TestDeleteIdeaRefusesUncertainWorktree(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	cases := []struct {
+		name    string
+		breakIt func(t *testing.T, wt string)
+	}{
+		{"corrupt index", func(t *testing.T, wt string) {
+			admin, err := repo.WorktreeAdmin(wt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(admin, "index"), []byte("garbage"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"missing admin dir", func(t *testing.T, wt string) {
+			admin, err := repo.WorktreeAdmin(wt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(admin); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			s, _ := newTestStore(t)
+			idea := &model.Idea{Name: "Delete Uncertain", Status: model.StatusActive}
+			if err := s.Create(ctx, idea); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if _, err := s.LinkRepo(ctx, idea.Slug, newTestGitRepo(t), "", "myrepo"); err != nil {
+				t.Fatalf("LinkRepo: %v", err)
+			}
+			wt := filepath.Join(s.ideaDir(idea.Slug), "repos", "myrepo")
+			marker := filepath.Join(wt, "marker.txt")
+			if err := os.WriteFile(marker, []byte("precious"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			tc.breakIt(t, wt)
+
+			err := s.Delete(ctx, idea.Slug, false)
+			if err == nil || !strings.Contains(err.Error(), "myrepo") {
+				t.Fatalf("Delete(force=false) err = %v, want refusal naming myrepo", err)
+			}
+			if _, statErr := os.Stat(marker); statErr != nil {
+				t.Errorf("marker lost: %v", statErr)
+			}
+		})
 	}
 }

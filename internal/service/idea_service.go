@@ -329,6 +329,9 @@ func (s *IdeaService) Archive(ctx context.Context, slug string, force bool) (*mo
 	}
 	var dirty []string
 	for _, l := range links {
+		if l.StatusErr != "" && !force {
+			return nil, fmt.Errorf("cannot read status of worktree %s (treating as dirty): %s", l.Name, l.StatusErr)
+		}
 		if l.Dirty {
 			dirty = append(dirty, l.Name)
 		}
@@ -372,7 +375,24 @@ func (s *IdeaService) Archive(ctx context.Context, slug string, force bool) (*mo
 	}
 
 	var released []model.Resource
+	var skipped []string
 	for _, l := range links {
+		unlinkErr := s.store.UnlinkRepo(ctx, slug, l.Name, true)
+		if errors.Is(unlinkErr, repo.ErrWorktreeNotOwned) {
+			// Ownership unprovable: keep the dir, report it.
+			slog.Warn("skipping worktree with missing git metadata during archive",
+				slog.String("slug", slug),
+				slog.String("name", l.Name),
+				slog.Any("err", unlinkErr))
+			skipped = append(skipped, l.Name)
+			continue
+		}
+		if unlinkErr != nil {
+			slog.Warn("unlinking repo during archive",
+				slog.String("slug", slug),
+				slog.String("name", l.Name),
+				slog.Any("err", unlinkErr))
+		}
 		if l.OriginURL != "" {
 			res := model.Resource{Type: "repo", URL: l.OriginURL, Label: l.Name}
 			if addErr := s.AddResource(ctx, slug, res); addErr != nil {
@@ -383,12 +403,6 @@ func (s *IdeaService) Archive(ctx context.Context, slug string, force bool) (*mo
 			} else {
 				released = append(released, res)
 			}
-		}
-		if unlinkErr := s.store.UnlinkRepo(ctx, slug, l.Name, true); unlinkErr != nil {
-			slog.Warn("unlinking repo during archive",
-				slog.String("slug", slug),
-				slog.String("name", l.Name),
-				slog.Any("err", unlinkErr))
 		}
 	}
 
@@ -409,7 +423,7 @@ func (s *IdeaService) Archive(ctx context.Context, slug string, force bool) (*mo
 		slog.Warn("appending archived history", slog.String("slug", slug), slog.Any("err", err))
 	}
 
-	return &model.ArchiveReport{ReleasedRepos: released}, nil
+	return &model.ArchiveReport{ReleasedRepos: released, SkippedRepos: skipped}, nil
 }
 
 // Unarchive transitions an archived idea back to active and returns its repo resources.

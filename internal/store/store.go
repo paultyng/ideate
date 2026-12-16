@@ -14,13 +14,14 @@ import (
 // fields are computed live from the worktree on each ListRepos call.
 type RepoLink struct {
 	Name            string `json:"name"`
-	Path            string `json:"path"`            // worktree path relative to the idea root
-	OriginURL       string `json:"originUrl"`       // origin remote URL, if set
-	Branch          string `json:"branch"`          // current branch
-	IsDefaultBranch bool   `json:"isDefaultBranch"` // branch is the per-idea default (i.e. the worktree hasn't moved to a feature branch yet)
-	Dirty           bool   `json:"dirty"`           // any uncommitted changes
-	Ahead           int    `json:"ahead"`           // commits ahead of upstream
-	Behind          int    `json:"behind"`          // commits behind upstream
+	Path            string `json:"path"`                // worktree path relative to the idea root
+	OriginURL       string `json:"originUrl"`           // origin remote URL, if set
+	Branch          string `json:"branch"`              // current branch
+	IsDefaultBranch bool   `json:"isDefaultBranch"`     // branch is the per-idea default (i.e. the worktree hasn't moved to a feature branch yet)
+	Dirty           bool   `json:"dirty"`               // any uncommitted changes
+	Ahead           int    `json:"ahead"`               // commits ahead of upstream
+	Behind          int    `json:"behind"`              // commits behind upstream
+	StatusErr       string `json:"statusErr,omitempty"` // set when the worktree's status could not be read; Dirty is then unknown
 }
 
 // ErrDirtyRepos is returned by Delete when linked worktrees have uncommitted

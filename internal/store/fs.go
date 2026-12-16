@@ -512,6 +512,13 @@ func (s *FSStore) Delete(ctx context.Context, slug string, force bool) error {
 	if !force {
 		var dirty []string
 		for _, l := range links {
+			wt := filepath.Join(s.ideaDir(slug), reposDir, l.Name)
+			if l.StatusErr != "" {
+				return fmt.Errorf("cannot read status of worktree %s (pass force to delete anyway): %s", l.Name, l.StatusErr)
+			}
+			if _, err := repo.WorktreeAdmin(wt); err != nil {
+				return fmt.Errorf("cannot prove ownership of worktree %s (pass force to delete anyway): %w", l.Name, err)
+			}
 			if l.Dirty {
 				dirty = append(dirty, l.Name)
 			}
@@ -1150,6 +1157,10 @@ func (s *FSStore) ListRepos(ctx context.Context, slug string) ([]RepoLink, error
 			rl.Ahead = st.Ahead
 			rl.Behind = st.Behind
 			rl.IsDefaultBranch = st.Branch == defaultBranch
+		} else if _, aerr := repo.WorktreeAdmin(wt); !errors.Is(aerr, repo.ErrWorktreeNotOwned) {
+			// Owned but unreadable: Dirty is unknown. Unowned worktrees are
+			// skipped (never deleted) by Archive instead.
+			rl.StatusErr = err.Error()
 		}
 		links = append(links, rl)
 	}

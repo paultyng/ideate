@@ -532,3 +532,252 @@ func requireGit(t *testing.T) {
 		t.Skip("git not available")
 	}
 }
+
+// writeFile creates path (and parents) under dir.
+func writeFile(t *testing.T, dir, rel, body string) {
+	t.Helper()
+	p := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newLinkedWorktree returns a canonical repo and a linked worktree of it.
+func newLinkedWorktree(t *testing.T) (canonical, worktree string) {
+	t.Helper()
+	canonical = setupGitRepo(t)
+	worktree = filepath.Join(t.TempDir(), "wt")
+	if err := AddWorktree(context.Background(), canonical, worktree, "ignore-test"); err != nil {
+		t.Fatalf("AddWorktree: %v", err)
+	}
+	return canonical, worktree
+}
+
+func assertDirty(t *testing.T, worktree string, want bool) {
+	t.Helper()
+	s, err := ReadStatus(context.Background(), worktree)
+	if err != nil {
+		t.Fatalf("ReadStatus: %v", err)
+	}
+	if s.Dirty != want {
+		t.Errorf("Dirty = %v, want %v", s.Dirty, want)
+	}
+}
+
+// Invariant: a file matched by any ignore source git honors never makes a
+// worktree dirty. These tests do not run in parallel: the global-config
+// cases set HOME and XDG_CONFIG_HOME.
+func TestStatus_IgnoreSources(t *testing.T) {
+	requireGit(t)
+
+	// isolate keeps the host's ~/.gitconfig and XDG config out of the test.
+	isolate := func(t *testing.T) (home, xdg string) {
+		t.Helper()
+		home, xdg = t.TempDir(), t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		return home, xdg
+	}
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, canonical, worktree, home, xdg string)
+	}{
+		{"worktree .gitignore", func(t *testing.T, _, wt, _, _ string) {
+			writeFile(t, wt, ".gitignore", ".plans/\n")
+			mustGit(t, wt, "add", ".gitignore")
+			mustGit(t, wt, "commit", "-m", "ignore")
+		}},
+		{"canonical info/exclude shared by linked worktree", func(t *testing.T, c, _, _, _ string) {
+			writeFile(t, c, ".git/info/exclude", ".plans/\n")
+		}},
+		{"core.excludesFile in ~/.gitconfig", func(t *testing.T, _, _, home, _ string) {
+			writeFile(t, home, "global_ignore", ".plans/\n")
+			writeFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/global_ignore\n")
+		}},
+		{"default XDG ignore file", func(t *testing.T, _, _, _, xdg string) {
+			writeFile(t, xdg, "git/ignore", ".plans/\n")
+		}},
+		{"core.excludesFile in repo config", func(t *testing.T, c, _, home, _ string) {
+			writeFile(t, home, "local_ignore", ".plans/\n")
+			mustGit(t, c, "config", "core.excludesFile", filepath.Join(home, "local_ignore"))
+		}},
+		{"nested .gitignore", func(t *testing.T, _, wt, _, _ string) {
+			writeFile(t, wt, "sub/.gitignore", "x.md\n")
+			mustGit(t, wt, "add", "sub/.gitignore")
+			mustGit(t, wt, "commit", "-m", "nested ignore")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home, xdg := isolate(t)
+			canonical, wt := newLinkedWorktree(t)
+			tc.setup(t, canonical, wt, home, xdg)
+
+			rel := ".plans/x.md"
+			if tc.name == "nested .gitignore" {
+				rel = "sub/x.md"
+			}
+			writeFile(t, wt, rel, "ignored")
+			assertDirty(t, wt, false)
+
+			// An untracked non-ignored file in the same worktree is still dirty.
+			writeFile(t, wt, "real.txt", "work")
+			assertDirty(t, wt, true)
+		})
+	}
+}
+
+func TestStatus_DirtyClasses(t *testing.T) {
+	requireGit(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	t.Run("tracked modification", func(t *testing.T) {
+		_, wt := newLinkedWorktree(t)
+		writeFile(t, wt, "README", "changed")
+		assertDirty(t, wt, true)
+	})
+	t.Run("staged new file", func(t *testing.T) {
+		_, wt := newLinkedWorktree(t)
+		writeFile(t, wt, "new.txt", "x")
+		mustGit(t, wt, "add", "new.txt")
+		assertDirty(t, wt, true)
+	})
+	t.Run("untracked file in untracked dir", func(t *testing.T) {
+		_, wt := newLinkedWorktree(t)
+		writeFile(t, wt, "dir/deep/new.txt", "x")
+		assertDirty(t, wt, true)
+	})
+	t.Run("clean", func(t *testing.T) {
+		_, wt := newLinkedWorktree(t)
+		assertDirty(t, wt, false)
+	})
+	t.Run("negation re-includes file under a global ignore", func(t *testing.T) {
+		home := os.Getenv("HOME")
+		writeFile(t, home, "g", "*.log\n")
+		writeFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/g\n")
+		_, wt := newLinkedWorktree(t)
+		writeFile(t, wt, ".gitignore", "!keep.log\n")
+		mustGit(t, wt, "add", ".gitignore")
+		mustGit(t, wt, "commit", "-m", "negate")
+		writeFile(t, wt, "other.log", "ignored")
+		assertDirty(t, wt, false)
+		writeFile(t, wt, "keep.log", "must count")
+		assertDirty(t, wt, true)
+	})
+	t.Run("tracked edit alongside an ignored dir", func(t *testing.T) {
+		canonical, wt := newLinkedWorktree(t)
+		writeFile(t, canonical, ".git/info/exclude", ".plans/\n")
+		writeFile(t, wt, ".plans/x.md", "ignored")
+		writeFile(t, wt, "README", "changed")
+		assertDirty(t, wt, true)
+	})
+}
+
+// Regression: DirPatterns appended ".gitignore" into the shared path slice,
+// so the first file per subdir was matched as "<dir>/.gitignore".
+func TestStatus_PathSliceNotAliased(t *testing.T) {
+	requireGit(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	t.Run("dotfile pattern must not hide src/work.go", func(t *testing.T) {
+		c, wt := newLinkedWorktree(t)
+		writeFile(t, c, ".git/info/exclude", ".*\n")
+		writeFile(t, wt, "src/work.go", "work")
+		assertDirty(t, wt, true)
+	})
+	t.Run("ignored file in subdir reads clean", func(t *testing.T) {
+		c, wt := newLinkedWorktree(t)
+		writeFile(t, c, ".git/info/exclude", "*.log\n")
+		writeFile(t, wt, "logs/a.log", "x")
+		assertDirty(t, wt, false)
+	})
+}
+
+// Invariant: when ignore evaluation fails, report dirty.
+func TestStatus_IgnoreEvaluationFailureIsDirty(t *testing.T) {
+	requireGit(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	t.Run("oversized info/exclude line", func(t *testing.T) {
+		c, wt := newLinkedWorktree(t)
+		writeFile(t, c, ".git/info/exclude", strings.Repeat("a", 70*1024)+"\n")
+		writeFile(t, wt, ".plans/x.md", "x")
+		assertDirty(t, wt, true)
+	})
+	t.Run("unreadable nested .gitignore", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores file modes")
+		}
+		_, wt := newLinkedWorktree(t)
+		writeFile(t, wt, "sub/.gitignore", "x.md\n")
+		if err := os.Chmod(filepath.Join(wt, "sub", ".gitignore"), 0); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, wt, "sub/x.md", "x")
+		s, err := ReadStatus(context.Background(), wt)
+		if err == nil && !s.Dirty {
+			t.Error("unreadable .gitignore must read dirty or return an error")
+		}
+	})
+}
+
+// Invariant: when git's core.excludesFile resolution is not reproducible
+// here, no global patterns apply (fail toward dirty).
+func TestStatus_GlobalExcludesUnresolvable(t *testing.T) {
+	requireGit(t)
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, canonical, home string)
+	}{
+		{"include in global config", func(t *testing.T, _, home string) {
+			writeFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/g\n[include]\n\tpath = ~/other\n")
+		}},
+		{"includeIf in global config", func(t *testing.T, _, home string) {
+			writeFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/g\n[includeIf \"gitdir:/\"]\n\tpath = ~/other\n")
+		}},
+		{"empty excludesFile in repo config", func(t *testing.T, c, home string) {
+			writeFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/g\n")
+			mustGit(t, c, "config", "core.excludesFile", "")
+		}},
+		{"extensions.worktreeConfig", func(t *testing.T, c, home string) {
+			writeFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/g\n")
+			mustGit(t, c, "config", "extensions.worktreeConfig", "true")
+		}},
+		{"GIT_CONFIG_GLOBAL set", func(t *testing.T, _, home string) {
+			writeFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/g\n")
+			writeFile(t, home, "alt", "[core]\n\texcludesFile = ~/g\n")
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "alt"))
+		}},
+		{"GIT_CONFIG_COUNT set", func(t *testing.T, _, home string) {
+			writeFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/g\n")
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+			t.Setenv("GIT_CONFIG_VALUE_0", "")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			writeFile(t, home, "g", ".plans/\n")
+			c, wt := newLinkedWorktree(t)
+			tc.setup(t, c, home)
+			writeFile(t, wt, ".plans/x.md", "x")
+			assertDirty(t, wt, true)
+		})
+	}
+}

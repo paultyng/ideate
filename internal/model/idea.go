@@ -85,6 +85,9 @@ type Resource struct {
 // ArchiveReport describes what was released when an idea was archived.
 type ArchiveReport struct {
 	ReleasedRepos []Resource
+	// SkippedRepos names worktrees left in place because their git metadata
+	// is missing.
+	SkippedRepos []string
 }
 
 // UnarchiveReport lists repo resources the caller should re-link after
