@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -322,17 +323,20 @@ func TestWatcher_ReloadsConfigOnWrite(t *testing.T) {
 	}
 }
 
-func TestWatcher_WorktreeAdminNameDiffersFromLeaf(t *testing.T) {
-	t.Parallel()
+const testPoll = 50 * time.Millisecond
 
-	root := t.TempDir()
-	canonical := t.TempDir()
-	git := func(dir string, args ...string) {
-		t.Helper()
-		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %s: %v", args, out, err)
-		}
+// gitIn runs git in dir and fails the test on error.
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %s: %v", args, out, err)
 	}
+}
+
+// newCanonicalRepo creates a git repo with one commit.
+func newCanonicalRepo(t *testing.T) string {
+	t.Helper()
+	canonical := t.TempDir()
 	for _, args := range [][]string{
 		{"init", "-b", "main"},
 		{"config", "user.email", "test@test.com"},
@@ -340,31 +344,227 @@ func TestWatcher_WorktreeAdminNameDiffersFromLeaf(t *testing.T) {
 		{"config", "commit.gpgsign", "false"},
 		{"commit", "--allow-empty", "-m", "initial"},
 	} {
-		git(canonical, args...)
+		gitIn(t, canonical, args...)
 	}
+	return canonical
+}
+
+// addTestWorktree creates <root>/<slug>/repos/<name> as a detached worktree.
+func addTestWorktree(t *testing.T, canonical, root, slug, name string) string {
+	t.Helper()
+	wt := filepath.Join(root, slug, "repos", name)
+	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, canonical, "worktree", "add", "--detach", wt)
+	return wt
+}
+
+func openFDCount(t *testing.T) int {
+	t.Helper()
+	es, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Skipf("cannot count fds: %v", err)
+	}
+	return len(es)
+}
+
+func TestWatcher_WorktreeAdminNameDiffersFromLeaf(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	canonical := newCanonicalRepo(t)
 	// A takes admin "x"; B has the same leaf but git names its admin "x1".
-	wtA := filepath.Join(root, "idea-a", "repos", "x")
-	wtB := filepath.Join(root, "idea-b", "repos", "x")
-	for _, wt := range []string{wtA, wtB} {
-		if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
-			t.Fatal(err)
+	addTestWorktree(t, canonical, root, "idea-a", "x")
+	wtB := addTestWorktree(t, canonical, root, "idea-b", "x")
+
+	rec := newEmitRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := startWatcherPoll(ctx, root, rec.emit, nil, testPoll); err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
+
+	gitIn(t, wtB, "checkout", "-b", "other")
+
+	rec.waitForRepo(t, "idea-b", "x", 2*time.Second)
+	time.Sleep(4 * testPoll)
+	if n := rec.countRepo("idea-a", ""); n != 0 {
+		t.Errorf("idea-a got %d repo:changed events, want 0", n)
+	}
+}
+
+// Invariant: watcher fd use does not grow with worktree count.
+func TestWatcher_FDBudgetExcludesAdminDirs(t *testing.T) {
+	root := t.TempDir()
+	canonical := newCanonicalRepo(t)
+	const k = 12
+	for i := 0; i < k; i++ {
+		addTestWorktree(t, canonical, root, "idea", fmt.Sprintf("wt%d", i))
+	}
+
+	before := openFDCount(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := startWatcherPoll(ctx, root, newEmitRecorder().emit, nil, time.Hour); err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
+	// kqueue/inotify fd + root dir + idea dir (+ slack). Watching the k admin
+	// dirs would add roughly 7 fds each.
+	const budget = 8
+	if got := openFDCount(t) - before; got > budget {
+		t.Errorf("watcher opened %d fds for %d worktrees, budget %d", got, k, budget)
+	}
+}
+
+// Invariant: a git op that does not move HEAD or its ref never emits.
+func TestWatcher_StatusDoesNotEmitRepoChanged(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	canonical := newCanonicalRepo(t)
+	wt := addTestWorktree(t, canonical, root, "idea", "x")
+
+	rec := newEmitRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := startWatcherPoll(ctx, root, rec.emit, nil, testPoll); err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(wt, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		gitIn(t, wt, "status")
+		gitIn(t, wt, "update-index", "--refresh", "--really-refresh")
+		time.Sleep(testPoll / 2)
+	}
+	time.Sleep(4 * testPoll)
+	if n := rec.countRepo("idea", ""); n != 0 {
+		t.Errorf("status-only ops emitted %d repo:changed, want 0", n)
+	}
+}
+
+// Invariant: a commit on the current branch (ref moves, HEAD text does not)
+// emits, so ahead/behind stays fresh. Covers loose and packed refs.
+func TestWatcher_CommitOnSameBranchEmits(t *testing.T) {
+	t.Parallel()
+
+	for _, packed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("packed=%v", packed), func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			canonical := newCanonicalRepo(t)
+			wt := addTestWorktree(t, canonical, root, "idea", "x")
+			gitIn(t, wt, "checkout", "-b", "feature")
+			if packed {
+				gitIn(t, canonical, "pack-refs", "--all")
+			}
+
+			rec := newEmitRecorder()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if _, err := startWatcherPoll(ctx, root, rec.emit, nil, testPoll); err != nil {
+				t.Fatalf("startWatcher: %v", err)
+			}
+
+			gitIn(t, wt, "commit", "--allow-empty", "-m", "second")
+			rec.waitForRepo(t, "idea", "x", 2*time.Second)
+		})
+	}
+}
+
+// Invariant: removing a worktree mid-poll drops it without panic or emit.
+func TestWatcher_WorktreeRemovedWhilePolling(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	canonical := newCanonicalRepo(t)
+	wt := addTestWorktree(t, canonical, root, "idea", "x")
+
+	rec := newEmitRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	iw, err := startWatcherPoll(ctx, root, rec.emit, nil, testPoll)
+	if err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
+
+	gitIn(t, canonical, "worktree", "remove", "--force", wt)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		iw.mu.Lock()
+		n := len(iw.worktreeAdmin) + len(iw.worktreeSig)
+		iw.mu.Unlock()
+		if n == 0 {
+			break
 		}
-		git(canonical, "worktree", "add", "--detach", wt)
+		if time.Now().After(deadline) {
+			t.Fatalf("removed worktree still tracked (%d entries)", n)
+		}
+		time.Sleep(testPoll)
+	}
+	if n := rec.countRepo("idea", ""); n != 0 {
+		t.Errorf("removal emitted %d repo:changed, want 0", n)
+	}
+}
+
+// Invariant: a worktree registered after start is polled, and
+// RemoveWorktree stops it.
+func TestWatcher_WorktreeAddedAfterStartIsPolled(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	canonical := newCanonicalRepo(t)
+	if err := os.MkdirAll(filepath.Join(root, "idea"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 
 	rec := newEmitRecorder()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := startWatcher(ctx, root, rec.emit, nil); err != nil {
+	iw, err := startWatcherPoll(ctx, root, rec.emit, nil, testPoll)
+	if err != nil {
 		t.Fatalf("startWatcher: %v", err)
 	}
 
-	git(wtB, "checkout", "-b", "other")
+	wt := addTestWorktree(t, canonical, root, "idea", "late")
+	if err := iw.AddWorktree("idea", "late"); err != nil {
+		t.Fatalf("AddWorktree: %v", err)
+	}
+	gitIn(t, wt, "checkout", "-b", "other")
+	rec.waitForRepo(t, "idea", "late", 2*time.Second)
 
-	rec.waitForRepo(t, "idea-b", "x", 3*time.Second)
-	// Let any stray debounced emit for A surface before asserting absence.
-	time.Sleep(2 * debounceWindow)
-	if n := rec.countRepo("idea-a", ""); n != 0 {
-		t.Errorf("idea-a got %d repo:changed events, want 0", n)
+	iw.RemoveWorktree("idea", "late")
+	before := rec.countRepo("idea", "late")
+	gitIn(t, wt, "checkout", "-b", "another")
+	time.Sleep(4 * testPoll)
+	if got := rec.countRepo("idea", "late"); got != before {
+		t.Errorf("removed worktree still emitted: %d -> %d", before, got)
+	}
+}
+
+// Invariant: cancelling ctx stops the poller.
+func TestWatcher_PollerStopsOnCancel(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	canonical := newCanonicalRepo(t)
+	wt := addTestWorktree(t, canonical, root, "idea", "x")
+
+	rec := newEmitRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := startWatcherPoll(ctx, root, rec.emit, nil, testPoll); err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
+	cancel()
+	time.Sleep(4 * testPoll)
+
+	gitIn(t, wt, "checkout", "-b", "after-cancel")
+	time.Sleep(6 * testPoll)
+	if n := rec.countRepo("idea", ""); n != 0 {
+		t.Errorf("emitted %d repo:changed after cancel, want 0", n)
 	}
 }
