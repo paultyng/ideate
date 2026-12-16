@@ -82,10 +82,10 @@ func scopeFor(fs billy.Filesystem, scopes map[string]*gitignore.Scope, dir []str
 // or unreadable files yield no patterns, as in git.
 //
 // Setups this function cannot resolve exactly (include/includeIf, worktree
-// config, GIT_CONFIG_GLOBAL, an explicitly empty excludesFile) yield no
+// config, GIT_CONFIG_GLOBAL, GIT_CONFIG_COUNT, an explicitly empty excludesFile) yield no
 // patterns: ignoring fewer files only makes a worktree read dirty.
 func globalExcludePatterns(r *git.Repository) []gitignore.Pattern {
-	if os.Getenv("GIT_CONFIG_GLOBAL") != "" {
+	if os.Getenv("GIT_CONFIG_GLOBAL") != "" || os.Getenv("GIT_CONFIG_COUNT") != "" {
 		return nil
 	}
 	home, _ := os.UserHomeDir()

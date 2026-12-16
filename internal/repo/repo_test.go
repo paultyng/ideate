@@ -760,6 +760,12 @@ func TestStatus_GlobalExcludesUnresolvable(t *testing.T) {
 			writeFile(t, home, "alt", "[core]\n\texcludesFile = ~/g\n")
 			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "alt"))
 		}},
+		{"GIT_CONFIG_COUNT set", func(t *testing.T, _, home string) {
+			writeFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/g\n")
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+			t.Setenv("GIT_CONFIG_VALUE_0", "")
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
