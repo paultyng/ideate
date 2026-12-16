@@ -351,3 +351,65 @@ func TestSyncClaude_IgnoresNonExistingProjectsDir(t *testing.T) {
 		t.Fatalf("expected nil error for missing dir; got %v", err)
 	}
 }
+
+func TestSyncClaude_DottedIdeasDirKeepsTranscriptsAndClearsFalseMarker(t *testing.T) {
+	t.Parallel()
+	ideasDir := filepath.Join(t.TempDir(), "a.b", "my_ideas")
+	if err := os.MkdirAll(ideasDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectsDir := t.TempDir()
+	idea := model.Idea{Slug: "2026-05-04-foo", Name: "Foo"}
+	store := newFakeStore(idea)
+
+	ideaPath := filepath.Join(ideasDir, idea.Slug)
+	sessUUID := "11111111-2222-3333-4444-555555555555"
+	end := time.Now().Add(-2 * time.Hour)
+	_ = store.WriteSessionPassive(context.Background(), idea.Slug, sessUUID, model.AgentSession{
+		UUID:       sessUUID,
+		Agent:      "claude-code",
+		Status:     model.SessionStatusCompleted,
+		StopReason: model.SessionStopReasonOrphaned,
+		Outcome:    "claude transcript deleted",
+		Started:    time.Now().Add(-3 * time.Hour),
+		Ended:      &end,
+	})
+	otherUUID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	_ = store.WriteSessionPassive(context.Background(), idea.Slug, otherUUID, model.AgentSession{
+		UUID:    otherUUID,
+		Agent:   "claude-code",
+		Status:  model.SessionStatusCompleted,
+		Started: time.Now().Add(-3 * time.Hour),
+		Ended:   &end,
+	})
+
+	// Transcript at Claude's real encoding (every non-alnum -> "-").
+	dir := filepath.Join(projectsDir, strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, ideaPath))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{sessUUID, otherUUID} {
+		if err := os.WriteFile(filepath.Join(dir, u+".jsonl"),
+			[]byte(cliRecord(u, ideaPath, end)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := SyncClaudeSessions(context.Background(), store, ideasDir, projectsDir); err != nil {
+		t.Fatalf("SyncClaudeSessions: %v", err)
+	}
+	got, _ := store.ListSessions(context.Background(), idea.Slug)
+	if len(got) != 2 {
+		t.Fatalf("got %d sessions, want 2", len(got))
+	}
+	for _, s := range got {
+		if s.Outcome == "claude transcript deleted" || s.StopReason == model.SessionStopReasonOrphaned {
+			t.Errorf("session %s: outcome=%q stop=%q, want no deleted/orphaned marker", s.UUID, s.Outcome, s.StopReason)
+		}
+	}
+}

@@ -1124,7 +1124,7 @@ func (m *Manager) handleRenameIdea(sessionID string) server.ToolHandlerFunc {
 		}
 
 		// Migrate Claude transcript dirs for any session whose
-		// WorkingDir moved. Encoded path scheme is "/" → "-", so a
+		// WorkingDir moved. Encoded path scheme is claudefmt.EncodeProjectDir, so a
 		// single os.Rename per (oldDir, newDir) pair handles every
 		// session uuid that lived under that cwd.
 		m.mu.RLock()
