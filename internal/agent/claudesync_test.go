@@ -413,3 +413,52 @@ func TestSyncClaude_DottedIdeasDirKeepsTranscriptsAndClearsFalseMarker(t *testin
 		}
 	}
 }
+
+func orphanProbe(t *testing.T, ideasDir, projectsDir, workingDir, transcriptCwd string) model.AgentSession {
+	t.Helper()
+	idea := model.Idea{Slug: "2026-05-04-foo", Name: "Foo"}
+	store := newFakeStore(idea)
+	sessUUID := "11111111-2222-3333-4444-555555555555"
+	end := time.Now().Add(-2 * time.Hour)
+	_ = store.WriteSessionPassive(context.Background(), idea.Slug, sessUUID, model.AgentSession{
+		UUID: sessUUID, Agent: "claude-code", Status: model.SessionStatusCompleted,
+		StopReason: model.SessionStopReasonExit, WorkingDir: workingDir,
+		Started: time.Now().Add(-3 * time.Hour), Ended: &end,
+	})
+	writeJSONL(t, projectsDir, transcriptCwd, sessUUID, []string{cliRecord(sessUUID, transcriptCwd, end)})
+	if err := SyncClaudeSessions(context.Background(), store, ideasDir, projectsDir); err != nil {
+		t.Fatalf("SyncClaudeSessions: %v", err)
+	}
+	got, _ := store.ListSessions(context.Background(), idea.Slug)
+	return got[0]
+}
+
+func TestSyncClaude_SessionWithSubdirWorkingDirNotOrphaned(t *testing.T) {
+	t.Parallel()
+	ideasDir := t.TempDir()
+	cwd := filepath.Join(ideasDir, "2026-05-04-foo", "repos", "bar")
+	got := orphanProbe(t, ideasDir, t.TempDir(), cwd, cwd)
+	if got.StopReason == model.SessionStopReasonOrphaned || got.Outcome == "claude transcript deleted" {
+		t.Errorf("stop=%q outcome=%q, want not orphaned", got.StopReason, got.Outcome)
+	}
+}
+
+func TestSyncClaude_SymlinkedIdeasDirNotOrphaned(t *testing.T) {
+	t.Parallel()
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(real, "2026-05-04-foo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(link, "2026-05-04-foo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := orphanProbe(t, link, t.TempDir(), "", resolved)
+	if got.StopReason == model.SessionStopReasonOrphaned || got.Outcome == "claude transcript deleted" {
+		t.Errorf("stop=%q outcome=%q, want not orphaned", got.StopReason, got.Outcome)
+	}
+}

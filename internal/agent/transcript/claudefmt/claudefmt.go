@@ -26,8 +26,8 @@ import (
 )
 
 // EncodeProjectDir returns the project directory name Claude uses for the
-// given absolute working directory: every byte outside [A-Za-z0-9] becomes
-// "-" (per UTF-16 code unit, like a JS regex), so a leading "/" is a leading
+// given absolute working directory: every character outside [A-Za-z0-9]
+// becomes "-" (per UTF-16 code unit, like a JS regex), so a leading "/" is a leading
 // "-" and "." "_" " " and non-ASCII are replaced too.
 //
 // Example: /Users/a.b/my_ideas/foo → -Users-a-b-my-ideas-foo

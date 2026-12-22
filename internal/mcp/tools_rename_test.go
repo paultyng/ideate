@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -256,6 +257,9 @@ func TestRenameIdea_HandlerDoesNotOverwriteExistingTranscriptDir(t *testing.T) {
 		t.Fatalf("handler: %v isErr=%v", err, res.IsError)
 	}
 
+	if txt := res.Content[0].(mcp.TextContent).Text; !strings.Contains(txt, "warning") || !strings.Contains(txt, oldEncDir) {
+		t.Errorf("result lacks left-behind warning naming %q: %q", oldEncDir, txt)
+	}
 	if _, err := os.Stat(filepath.Join(oldEncDir, "old.jsonl")); err != nil {
 		t.Errorf("old transcript dir was moved despite collision: %v", err)
 	}

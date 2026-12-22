@@ -58,7 +58,7 @@ func SyncClaudeSessions(ctx context.Context, store ClaudeSyncStore, ideasDir, pr
 
 	// Build encoded-cwd → slug map for lookup. If two ideas encode to the
 	// same project dir (extremely unlikely; would require slugs that only
-	// differ by "/" vs "-") we skip ingest for that dir to avoid
+	// differ by non-alphanumeric chars) we skip ingest for that dir to avoid
 	// misattribution.
 	encodedToSlug := map[string]string{}
 	collisions := map[string]bool{}
@@ -200,7 +200,6 @@ func orphanMissingTranscripts(
 			continue
 		}
 		ideaPath := filepath.Join(ideasDir, idea.Slug)
-		encDir := filepath.Join(projectsDir, claudefmt.EncodeProjectDir(ideaPath))
 		for _, s := range sessions {
 			if s.Agent != "claude-code" && s.Agent != "claude-code-debug" {
 				continue
@@ -208,8 +207,11 @@ func orphanMissingTranscripts(
 			if s.Status == model.SessionStatusRunning {
 				continue
 			}
-			path := filepath.Join(encDir, s.UUID+".jsonl")
-			_, statErr := os.Stat(path)
+			cwd := ideaPath
+			if s.WorkingDir != "" {
+				cwd = s.WorkingDir
+			}
+			statErr := statTranscript(projectsDir, cwd, s.UUID)
 			switch {
 			case statErr == nil:
 				// Transcript present. If we previously marked this
@@ -245,4 +247,25 @@ func orphanMissingTranscripts(
 		}
 	}
 	return nil
+}
+
+// statTranscript stats the session's transcript under the encoding of cwd
+// and of its symlink-resolved form. Present under either counts as present,
+// so an unsure encoding fails toward not-orphaned.
+func statTranscript(projectsDir, cwd, uuid string) error {
+	cands := []string{cwd}
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil && resolved != cwd {
+		cands = append(cands, resolved)
+	}
+	var firstErr error
+	for _, c := range cands {
+		_, err := os.Stat(filepath.Join(projectsDir, claudefmt.EncodeProjectDir(c), uuid+".jsonl"))
+		if err == nil {
+			return nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }

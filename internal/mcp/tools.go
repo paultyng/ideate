@@ -1131,6 +1131,7 @@ func (m *Manager) handleRenameIdea(sessionID string) server.ToolHandlerFunc {
 		projectsDir := m.claudeProjectsDir
 		m.mu.RUnlock()
 		movedTranscripts := 0
+		var leftBehind []string
 		if projectsDir != "" {
 			seen := make(map[string]struct{})
 			for _, mv := range result.WorkingDirMoves {
@@ -1152,6 +1153,7 @@ func (m *Manager) handleRenameIdea(sessionID string) server.ToolHandlerFunc {
 				if _, statErr := os.Stat(to); statErr == nil {
 					slog.Warn("rename: claude projects dir collision; skipping",
 						slog.String("from", from), slog.String("to", to))
+					leftBehind = append(leftBehind, from)
 					continue
 				}
 				if mvErr := os.Rename(from, to); mvErr != nil {
@@ -1172,7 +1174,11 @@ func (m *Manager) handleRenameIdea(sessionID string) server.ToolHandlerFunc {
 			"transcripts_moved":  movedTranscripts,
 		})
 
-		return mcp.NewToolResultText(result.NewSlug), nil
+		out := result.NewSlug
+		for _, d := range leftBehind {
+			out += "\nwarning: claude transcript dir not moved (target exists): " + d
+		}
+		return mcp.NewToolResultText(out), nil
 	}
 }
 
