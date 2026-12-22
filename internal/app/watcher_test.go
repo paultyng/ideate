@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -566,5 +567,65 @@ func TestWatcher_PollerStopsOnCancel(t *testing.T) {
 	time.Sleep(6 * testPoll)
 	if n := rec.countRepo("idea", ""); n != 0 {
 		t.Errorf("emitted %d repo:changed after cancel, want 0", n)
+	}
+}
+
+// Invariant: reftable repos are polled; a commit moves the signature.
+func TestWatcher_ReftableCommitEmits(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	canonical := t.TempDir()
+	if out, err := exec.Command("git", "-C", canonical, "init", "-b", "main", "--ref-format=reftable").CombinedOutput(); err != nil {
+		t.Skipf("git lacks reftable support: %s", out)
+	}
+	for _, args := range [][]string{
+		{"config", "user.email", "test@test.com"},
+		{"config", "user.name", "Test"},
+		{"config", "commit.gpgsign", "false"},
+		{"commit", "--allow-empty", "-m", "initial"},
+	} {
+		gitIn(t, canonical, args...)
+	}
+	wt := addTestWorktree(t, canonical, root, "idea", "x")
+	gitIn(t, wt, "checkout", "-b", "feature")
+
+	rec := newEmitRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	iw, err := startWatcherPoll(ctx, root, rec.emit, nil, testPoll)
+	if err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
+	iw.mu.Lock()
+	n := len(iw.worktreeAdmin)
+	iw.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("reftable worktree not registered: %d", n)
+	}
+
+	gitIn(t, wt, "commit", "--allow-empty", "-m", "second")
+	rec.waitForRepo(t, "idea", "x", 2*time.Second)
+}
+
+// Invariant: an empty dir at a packed branch's loose-ref path still resolves
+// via packed-refs instead of failing.
+func TestHeadSignature_DirAtLooseRefPath(t *testing.T) {
+	t.Parallel()
+
+	canonical := newCanonicalRepo(t)
+	gitIn(t, canonical, "pack-refs", "--all")
+	if err := os.Remove(filepath.Join(canonical, ".git", "refs", "heads", "main")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(canonical, ".git", "refs", "heads", "main"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sig, err := headSignature(filepath.Join(canonical, ".git"))
+	if err != nil {
+		t.Fatalf("headSignature: %v", err)
+	}
+	if !strings.Contains(sig, "\x00") {
+		t.Errorf("signature %q lacks packed ref value", sig)
 	}
 }

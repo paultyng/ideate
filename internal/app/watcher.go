@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -220,20 +221,23 @@ func headSignature(admin string) (string, error) {
 			common = filepath.Join(admin, common)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(common, "reftable")); err == nil {
+		// Refs live in reftable stacks; any ref or HEAD update rewrites a
+		// tables.list (common for branches, admin for the worktree's HEAD).
+		return head + "\x00" + statSig(filepath.Join(common, "reftable", "tables.list")) +
+			"\x00" + statSig(filepath.Join(admin, "reftable", "tables.list")), nil
+	}
 	val, err := os.ReadFile(filepath.Join(common, filepath.FromSlash(ref)))
 	if err == nil {
 		return head + "\x00" + strings.TrimSpace(string(val)), nil
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+	if !errors.Is(err, fs.ErrNotExist) && !isDirErr(err) {
+		return head, nil // unreadable ref: degrade to HEAD-only
 	}
 	// Ref is packed (or unborn).
 	packed, err := os.ReadFile(filepath.Join(common, "packed-refs"))
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return head, nil
-		}
-		return "", err
+		return head, nil
 	}
 	suffix := " " + ref
 	for _, line := range strings.Split(string(packed), "\n") {
@@ -242,6 +246,18 @@ func headSignature(admin string) (string, error) {
 		}
 	}
 	return head, nil
+}
+
+func statSig(path string) string {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d/%d", fi.Size(), fi.ModTime().UnixNano())
+}
+
+func isDirErr(err error) bool {
+	return errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // pollWorktrees compares each registered worktree's signature to its last
