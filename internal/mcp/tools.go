@@ -1169,7 +1169,6 @@ func (m *Manager) handleRenameIdea(sessionID string) server.ToolHandlerFunc {
 			"new_slug":          result.NewSlug,
 			"sessions_rewired":  result.SessionsRewired,
 			"worktrees_rebuilt": result.WorktreesRebuilt,
-			"dirty_worktrees":   result.DirtyWorktrees,
 			"transcripts_moved": movedTranscripts,
 		})
 

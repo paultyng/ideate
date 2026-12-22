@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -165,5 +166,52 @@ func TestRenameIdea_HandlerRefusesEmptyArgs(t *testing.T) {
 	}
 	if !res.IsError {
 		t.Errorf("expected tool-error result for missing args")
+	}
+}
+
+func TestRenameIdea_HandlerRefusesDirtyWorktree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := setupRenameManager(t)
+	m, s := env.m, env.store
+
+	idea := &model.Idea{Name: "Dirty", Status: model.StatusActive}
+	if err := s.Create(ctx, idea); err != nil {
+		t.Fatal(err)
+	}
+	canonical := t.TempDir()
+	initIntegrationRepo(t, canonical, "")
+	if _, err := s.LinkRepo(ctx, idea.Slug, canonical, "feature-branch", ""); err != nil {
+		t.Fatal(err)
+	}
+	repos, err := s.ListRepos(ctx, idea.Slug)
+	if err != nil || len(repos) != 1 {
+		t.Fatalf("ListRepos = %v, %v", repos, err)
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	work := filepath.Join(env.ideasDir, idea.Slug, "repos", repos[0].Name, "src", "work.go")
+	if err := os.MkdirAll(filepath.Dir(work), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(work, []byte("package x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"slug": idea.Slug, "new_slug": "renamed-dirty"}
+	res, err := m.handleRenameIdea("scratch-ses")(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatalf("want tool error, got %v", res.Content)
+	}
+	if _, err := os.Stat(filepath.Join(env.ideasDir, "renamed-dirty")); !os.IsNotExist(err) {
+		t.Errorf("target dir exists after refusal: %v", err)
+	}
+	if data, err := os.ReadFile(work); err != nil || string(data) != "package x" {
+		t.Errorf("work file = %q, %v; want untouched", data, err)
 	}
 }

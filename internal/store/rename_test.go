@@ -361,3 +361,101 @@ func TestRenameIdea_RebuildsWorktreeWithCollidingLeaf(t *testing.T) {
 		t.Errorf("A admin = %q, want %q", got, wantA)
 	}
 }
+
+func TestRenameIdea_RefusesAndLeavesDiskUnchanged(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		setup     func(t *testing.T, wt, admin string) (file, want string)
+		wantDirty bool
+	}{
+		{"untracked file", func(t *testing.T, wt, _ string) (string, string) {
+			f := filepath.Join(wt, "work.go")
+			writeFile(t, f, "package x")
+			return f, "package x"
+		}, true},
+		{"tracked edit", func(t *testing.T, wt, _ string) (string, string) {
+			f := filepath.Join(wt, ".gitkeep")
+			writeFile(t, f, "edited")
+			return f, "edited"
+		}, true},
+		{"status error", func(t *testing.T, wt, admin string) (string, string) {
+			writeFile(t, filepath.Join(admin, "index"), "garbage")
+			f := filepath.Join(wt, "work.go")
+			writeFile(t, f, "package x")
+			return f, "package x"
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			s, dir := newTestStore(t)
+			idea := &model.Idea{Name: "Dirty Idea", Status: model.StatusActive}
+			if err := s.Create(ctx, idea); err != nil {
+				t.Fatal(err)
+			}
+			canonical := filepath.Join(dir, "canonical")
+			if err := os.MkdirAll(canonical, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			initTestRepo(t, canonical, "")
+			if _, err := s.LinkRepo(ctx, idea.Slug, canonical, "feature-branch", ""); err != nil {
+				t.Fatal(err)
+			}
+			repos, err := s.ListRepos(ctx, idea.Slug)
+			if err != nil || len(repos) != 1 {
+				t.Fatalf("ListRepos = %v, %v", repos, err)
+			}
+			wt := filepath.Join(s.ideaDir(idea.Slug), reposDir, repos[0].Name)
+			admin, err := repo.WorktreeAdmin(wt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, want := tc.setup(t, wt, admin)
+
+			_, err = s.RenameIdea(ctx, idea.Slug, "renamed-dirty")
+			if err == nil {
+				t.Fatal("RenameIdea succeeded, want refusal")
+			}
+			var dirtyErr *ErrDirtyRepos
+			if got := errors.As(err, &dirtyErr); got != tc.wantDirty {
+				t.Errorf("errors.As(ErrDirtyRepos) = %v, want %v (err: %v)", got, tc.wantDirty, err)
+			}
+			if !strings.Contains(err.Error(), repos[0].Name) {
+				t.Errorf("error %q does not list worktree %q", err, repos[0].Name)
+			}
+			if s.dirExists("renamed-dirty") || !s.dirExists(idea.Slug) {
+				t.Error("idea dir moved despite refusal")
+			}
+			if data, err := os.ReadFile(file); err != nil || string(data) != want {
+				t.Errorf("file = %q, %v; want %q untouched", data, err, want)
+			}
+		})
+	}
+}
+
+func TestRenameIdea_CleanWorktreeSucceeds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, dir := newTestStore(t)
+	idea := &model.Idea{Name: "Clean Idea", Status: model.StatusActive}
+	if err := s.Create(ctx, idea); err != nil {
+		t.Fatal(err)
+	}
+	canonical := filepath.Join(dir, "canonical")
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, canonical, "")
+	if _, err := s.LinkRepo(ctx, idea.Slug, canonical, "feature-branch", ""); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.RenameIdea(ctx, idea.Slug, "renamed-clean")
+	if err != nil {
+		t.Fatalf("RenameIdea: %v", err)
+	}
+	if res.WorktreesRebuilt != 1 {
+		t.Errorf("WorktreesRebuilt = %d, want 1", res.WorktreesRebuilt)
+	}
+}

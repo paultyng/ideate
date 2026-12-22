@@ -44,16 +44,10 @@ type RenameResult struct {
 	OldSlug         string
 	NewSlug         string
 	SessionsRewired int
-	// WorktreesRebuilt is the count of linked worktrees that were
+	// WorktreesRebuilt is the count of clean linked worktrees that were
 	// removed before the directory move and re-added at the new path
-	// (on the same branch). The rebuild trades file-tree state for
-	// simplicity: any uncommitted/untracked content in a worktree is
-	// discarded and a fresh checkout is staged at the new location.
-	// DirtyWorktrees lists the worktrees that had uncommitted or
-	// untracked content at rebuild time so the caller can surface a
-	// warning to the user.
+	// (on the same branch).
 	WorktreesRebuilt int
-	DirtyWorktrees   []string
 	WorkingDirMoves  []WorkingDirMove
 }
 
@@ -62,11 +56,10 @@ type RenameResult struct {
 //
 //   - Every linked worktree under repos/ is removed BEFORE the
 //     directory move and re-added at the new path on the same
-//     branch AFTER the move. This trades worktree filesystem state
-//     (uncommitted edits, untracked files like .env or build
-//     artifacts) for simplicity — renames are infrequent enough
-//     that the cost is acceptable, and the caller is told which
-//     worktrees had dirt at rebuild time so it can warn the user.
+//     branch AFTER the move. Only clean worktrees are rebuilt: the
+//     rename is refused up front if any has uncommitted or untracked
+//     content or unreadable status. Unowned worktrees are skipped and
+//     travel with the directory move.
 //   - Every session JSON's WorkingDir is updated. Paths under the old
 //     idea dir keep their relative portion (so .../old/repos/foo →
 //     .../new/repos/foo); paths outside the idea dir are rehomed to
@@ -82,6 +75,8 @@ type RenameResult struct {
 //   - oldSlug not present (ErrIdeaNotFound)
 //   - newSlug directory already exists (ErrSlugTaken)
 //   - any session under oldSlug currently in Status=running (ErrIdeaBusy)
+//   - any owned worktree dirty or with unreadable status (*ErrDirtyRepos
+//     or a status error); nothing on disk is changed
 func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*RenameResult, error) {
 	if oldSlug == "" || newSlug == "" {
 		return nil, fmt.Errorf("rename: empty slug")
@@ -127,9 +122,10 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 		})
 	}
 
-	// Capture every linked worktree's canonical + branch + dirty
-	// state BEFORE removing them. Recorded fields are everything
-	// AddWorktree needs to rebuild the worktree at the new path.
+	// Pass 1 (read-only): capture each owned worktree's canonical + branch and
+	// refuse if any has uncommitted work or unreadable status, so a refusal
+	// leaves disk unchanged. Unowned worktrees are skipped; they travel with
+	// the dir move.
 	type wtRebuild struct {
 		Name      string
 		Canonical string
@@ -150,22 +146,18 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 					slog.String("err", err.Error()))
 				continue
 			}
-			status, err := repo.ReadStatus(ctx, wt)
-			if err != nil {
-				slog.Warn("rename: skipping worktree (status read failed)",
+			if _, err := repo.WorktreeAdmin(wt); errors.Is(err, repo.ErrWorktreeNotOwned) {
+				slog.Warn("rename: skipping worktree (not owned)",
 					slog.String("worktree", e.Name()),
 					slog.String("err", err.Error()))
 				continue
 			}
-			if status.Dirty {
-				slog.Warn("rename: worktree has uncommitted or untracked content; it will be discarded during rebuild",
-					slog.String("worktree", e.Name()))
-				dirty = append(dirty, e.Name())
+			status, err := repo.ReadStatus(ctx, wt)
+			if err != nil {
+				return nil, fmt.Errorf("rename: cannot read status of worktree %s (treating as dirty): %w", e.Name(), err)
 			}
-			if err := repo.RemoveWorktree(ctx, wt, true); err != nil {
-				slog.Warn("rename: skipping rebuild (worktree removal failed)",
-					slog.String("worktree", e.Name()),
-					slog.String("err", err.Error()))
+			if status.Dirty {
+				dirty = append(dirty, e.Name())
 				continue
 			}
 			rebuilds = append(rebuilds, wtRebuild{
@@ -175,6 +167,23 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 			})
 		}
 	}
+	if len(dirty) > 0 {
+		return nil, fmt.Errorf("rename: commit or discard uncommitted work first: %w", &ErrDirtyRepos{Repos: dirty})
+	}
+
+	// Pass 2: remove the (clean) worktrees; they are re-added after the move.
+	removed := rebuilds[:0:0]
+	for _, rb := range rebuilds {
+		wt := filepath.Join(oldDir, reposDir, rb.Name)
+		if err := repo.RemoveWorktree(ctx, wt, true); err != nil {
+			slog.Warn("rename: skipping rebuild (worktree removal failed)",
+				slog.String("worktree", rb.Name),
+				slog.String("err", err.Error()))
+			continue
+		}
+		removed = append(removed, rb)
+	}
+	rebuilds = removed
 
 	// Atomic dir-level move on the same filesystem. After this point
 	// any failure leaves a half-migrated state — we log + best-effort
@@ -209,11 +218,7 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 		}
 	}
 
-	// Re-add every captured worktree at its new path. AddWorktree
-	// recreates the worktree dir + checks out the same branch from
-	// the canonical, producing a fresh checkout that loses any
-	// uncommitted or untracked content (per the contract documented
-	// on RenameResult.WorktreesRebuilt / .DirtyWorktrees).
+	// Re-add every removed worktree at its new path on the same branch.
 	rebuilt := 0
 	for _, rb := range rebuilds {
 		newPath := filepath.Join(newDir, reposDir, rb.Name)
@@ -244,7 +249,6 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 		NewSlug:          newSlug,
 		SessionsRewired:  rewired,
 		WorktreesRebuilt: rebuilt,
-		DirtyWorktrees:   dirty,
 		WorkingDirMoves:  moves,
 	}, nil
 }
