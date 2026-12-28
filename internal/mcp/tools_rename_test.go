@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -165,5 +166,56 @@ func TestRenameIdea_HandlerRefusesEmptyArgs(t *testing.T) {
 	}
 	if !res.IsError {
 		t.Errorf("expected tool-error result for missing args")
+	}
+}
+
+func TestRenameIdea_HandlerKeepsWorktreeContent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := setupRenameManager(t)
+	m, s := env.m, env.store
+
+	idea := &model.Idea{Name: "Dirty", Status: model.StatusActive}
+	if err := s.Create(ctx, idea); err != nil {
+		t.Fatal(err)
+	}
+	canonical := t.TempDir()
+	initIntegrationRepo(t, canonical, "")
+	if _, err := s.LinkRepo(ctx, idea.Slug, canonical, "feature-branch", ""); err != nil {
+		t.Fatal(err)
+	}
+	repos, err := s.ListRepos(ctx, idea.Slug)
+	if err != nil || len(repos) != 1 {
+		t.Fatalf("ListRepos = %v, %v", repos, err)
+	}
+	if err := os.WriteFile(filepath.Join(canonical, ".git", "info", "exclude"), []byte(".env\n.plans/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(env.ideasDir, idea.Slug, "repos", repos[0].Name)
+	files := map[string]string{"src/work.go": "package x", ".env": "S=1", ".plans/plan.md": "plan"}
+	for rel, content := range files {
+		p := filepath.Join(wt, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"slug": idea.Slug, "new_slug": "renamed-dirty"}
+	res, err := m.handleRenameIdea("scratch-ses")(ctx, req)
+	if err != nil || res.IsError {
+		t.Fatalf("handler error: %v isErr=%v content=%v", err, res.IsError, res.Content)
+	}
+	nwt := filepath.Join(env.ideasDir, "renamed-dirty", "repos", repos[0].Name)
+	for rel, content := range files {
+		if data, err := os.ReadFile(filepath.Join(nwt, rel)); err != nil || string(data) != content {
+			t.Errorf("%s = %q, %v; want %q", rel, data, err, content)
+		}
+	}
+	if out, err := exec.Command("git", "-C", nwt, "status").CombinedOutput(); err != nil {
+		t.Errorf("git status in renamed worktree: %s: %v", out, err)
 	}
 }

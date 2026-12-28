@@ -1165,12 +1165,11 @@ func (m *Manager) handleRenameIdea(sessionID string) server.ToolHandlerFunc {
 		}
 
 		m.emit(EventIdeaRenamed, map[string]any{
-			"old_slug":          result.OldSlug,
-			"new_slug":          result.NewSlug,
-			"sessions_rewired":  result.SessionsRewired,
-			"worktrees_rebuilt": result.WorktreesRebuilt,
-			"dirty_worktrees":   result.DirtyWorktrees,
-			"transcripts_moved": movedTranscripts,
+			"old_slug":           result.OldSlug,
+			"new_slug":           result.NewSlug,
+			"sessions_rewired":   result.SessionsRewired,
+			"worktrees_repaired": result.WorktreesRepaired,
+			"transcripts_moved":  movedTranscripts,
 		})
 
 		return mcp.NewToolResultText(result.NewSlug), nil

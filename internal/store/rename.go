@@ -44,29 +44,20 @@ type RenameResult struct {
 	OldSlug         string
 	NewSlug         string
 	SessionsRewired int
-	// WorktreesRebuilt is the count of linked worktrees that were
-	// removed before the directory move and re-added at the new path
-	// (on the same branch). The rebuild trades file-tree state for
-	// simplicity: any uncommitted/untracked content in a worktree is
-	// discarded and a fresh checkout is staged at the new location.
-	// DirtyWorktrees lists the worktrees that had uncommitted or
-	// untracked content at rebuild time so the caller can surface a
-	// warning to the user.
-	WorktreesRebuilt int
-	DirtyWorktrees   []string
-	WorkingDirMoves  []WorkingDirMove
+	// WorktreesRepaired is the count of linked worktrees whose git admin
+	// back-pointer was rewritten to the new path. Worktrees are moved with
+	// the idea dir, never removed or re-added.
+	WorktreesRepaired int
+	WorkingDirMoves   []WorkingDirMove
 }
 
 // RenameIdea moves <ideasDir>/<oldSlug>/ to <ideasDir>/<newSlug>/ and
 // rewires the bookkeeping that pointed at the old path:
 //
-//   - Every linked worktree under repos/ is removed BEFORE the
-//     directory move and re-added at the new path on the same
-//     branch AFTER the move. This trades worktree filesystem state
-//     (uncommitted edits, untracked files like .env or build
-//     artifacts) for simplicity — renames are infrequent enough
-//     that the cost is acceptable, and the caller is told which
-//     worktrees had dirt at rebuild time so it can warn the user.
+//   - Every linked worktree under repos/ travels with the directory move;
+//     git's admin back-pointer (<admin>/gitdir) is rewritten to the new
+//     path, like `git worktree repair`. Worktree contents are never
+//     touched. Unowned worktrees are skipped.
 //   - Every session JSON's WorkingDir is updated. Paths under the old
 //     idea dir keep their relative portion (so .../old/repos/foo →
 //     .../new/repos/foo); paths outside the idea dir are rehomed to
@@ -82,6 +73,8 @@ type RenameResult struct {
 //   - oldSlug not present (ErrIdeaNotFound)
 //   - newSlug directory already exists (ErrSlugTaken)
 //   - any session under oldSlug currently in Status=running (ErrIdeaBusy)
+//   - any owned worktree whose admin dir cannot be rewritten; nothing on
+//     disk is changed. A pointer failure after the move rolls it back.
 func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*RenameResult, error) {
 	if oldSlug == "" || newSlug == "" {
 		return nil, fmt.Errorf("rename: empty slug")
@@ -127,63 +120,30 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 		})
 	}
 
-	// Capture every linked worktree's canonical + branch + dirty
-	// state BEFORE removing them. Recorded fields are everything
-	// AddWorktree needs to rebuild the worktree at the new path.
-	type wtRebuild struct {
-		Name      string
-		Canonical string
-		Branch    string
-	}
-	var rebuilds []wtRebuild
-	var dirty []string
-	if entries, err := os.ReadDir(filepath.Join(oldDir, reposDir)); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			wt := filepath.Join(oldDir, reposDir, e.Name())
-			canonical, err := repo.Canonical(ctx, wt)
-			if err != nil {
-				slog.Warn("rename: skipping worktree (canonical resolve failed)",
-					slog.String("worktree", e.Name()),
-					slog.String("err", err.Error()))
-				continue
-			}
-			status, err := repo.ReadStatus(ctx, wt)
-			if err != nil {
-				slog.Warn("rename: skipping worktree (status read failed)",
-					slog.String("worktree", e.Name()),
-					slog.String("err", err.Error()))
-				continue
-			}
-			if status.Dirty {
-				slog.Warn("rename: worktree has uncommitted or untracked content; it will be discarded during rebuild",
-					slog.String("worktree", e.Name()))
-				dirty = append(dirty, e.Name())
-			}
-			if err := repo.RemoveWorktree(ctx, wt, true); err != nil {
-				slog.Warn("rename: skipping rebuild (worktree removal failed)",
-					slog.String("worktree", e.Name()),
-					slog.String("err", err.Error()))
-				continue
-			}
-			rebuilds = append(rebuilds, wtRebuild{
-				Name:      e.Name(),
-				Canonical: canonical,
-				Branch:    status.Branch,
-			})
-		}
+	// Linked worktrees live inside the idea dir, so the dir move carries them
+	// (ignored files, detached commits and all). Only the admin dir's
+	// back-pointer (<admin>/gitdir) names the old path. Plan and validate every
+	// repair before moving anything, so a refusal leaves disk unchanged.
+	repairs, err := planPointerRepairs(oldDir, newDir)
+	if err != nil {
+		return nil, fmt.Errorf("rename: %w", err)
 	}
 
-	// Atomic dir-level move on the same filesystem. After this point
-	// any failure leaves a half-migrated state — we log + best-effort
-	// continue rather than rolling back, since reverting the os.Rename
-	// after sessions and worktrees have been touched would create its
-	// own consistency hazard.
+	// Atomic dir-level move on the same filesystem.
 	if err := os.Rename(oldDir, newDir); err != nil {
 		return nil, fmt.Errorf("renaming idea dir: %w", err)
 	}
+	write := s.writePointer
+	if write == nil {
+		write = writeFileAtomic
+	}
+	if err := applyPointerRepairs(repairs, write); err != nil {
+		if rbErr := os.Rename(newDir, oldDir); rbErr != nil {
+			return nil, fmt.Errorf("rename: %w; rolling back dir move also failed: %v", err, rbErr)
+		}
+		return nil, fmt.Errorf("rename: %w (rolled back)", err)
+	}
+	repaired := len(repairs)
 
 	// Rewrite WorkingDir on every session that needs it. Read fresh
 	// from the new location so we operate on the post-rename layout.
@@ -209,24 +169,6 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 		}
 	}
 
-	// Re-add every captured worktree at its new path. AddWorktree
-	// recreates the worktree dir + checks out the same branch from
-	// the canonical, producing a fresh checkout that loses any
-	// uncommitted or untracked content (per the contract documented
-	// on RenameResult.WorktreesRebuilt / .DirtyWorktrees).
-	rebuilt := 0
-	for _, rb := range rebuilds {
-		newPath := filepath.Join(newDir, reposDir, rb.Name)
-		if err := repo.AddWorktree(ctx, rb.Canonical, newPath, rb.Branch); err != nil {
-			slog.Warn("rename: re-adding worktree at new path",
-				slog.String("slug", newSlug),
-				slog.String("worktree", rb.Name),
-				slog.String("err", err.Error()))
-			continue
-		}
-		rebuilt++
-	}
-
 	if err := s.appendHistory(newSlug, model.HistoryEvent{
 		Timestamp: time.Now(),
 		Event:     "renamed",
@@ -240,12 +182,11 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 	}
 
 	return &RenameResult{
-		OldSlug:          oldSlug,
-		NewSlug:          newSlug,
-		SessionsRewired:  rewired,
-		WorktreesRebuilt: rebuilt,
-		DirtyWorktrees:   dirty,
-		WorkingDirMoves:  moves,
+		OldSlug:           oldSlug,
+		NewSlug:           newSlug,
+		SessionsRewired:   rewired,
+		WorktreesRepaired: repaired,
+		WorkingDirMoves:   moves,
 	}, nil
 }
 
@@ -262,4 +203,92 @@ func translateWorkingDir(wd, oldIdeaDir, newIdeaDir string) string {
 		return newIdeaDir
 	}
 	return filepath.Join(newIdeaDir, rel)
+}
+
+// pointerRepair rewrites one admin dir's back-pointer file.
+type pointerRepair struct {
+	file string // <admin>/gitdir
+	old  []byte
+	new  []byte
+}
+
+// planPointerRepairs finds every owned worktree under oldDir/repos and checks
+// its admin dir is writable. Unowned worktrees are skipped.
+func planPointerRepairs(oldDir, newDir string) ([]pointerRepair, error) {
+	entries, err := os.ReadDir(filepath.Join(oldDir, reposDir))
+	if err != nil {
+		return nil, nil
+	}
+	var out []pointerRepair
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		wt := filepath.Join(oldDir, reposDir, e.Name())
+		admin, err := repo.WorktreeAdmin(wt)
+		if err != nil {
+			slog.Warn("rename: skipping worktree (not owned)",
+				slog.String("worktree", e.Name()),
+				slog.String("err", err.Error()))
+			continue
+		}
+		file := filepath.Join(admin, "gitdir")
+		old, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("worktree %s: reading %s: %w", e.Name(), file, err)
+		}
+		probe, err := os.CreateTemp(admin, ".rename-probe-*")
+		if err != nil {
+			return nil, fmt.Errorf("worktree %s: admin dir %s not writable: %w", e.Name(), admin, err)
+		}
+		_ = probe.Close()
+		_ = os.Remove(probe.Name())
+		out = append(out, pointerRepair{
+			file: file,
+			old:  old,
+			new:  []byte(filepath.Join(newDir, reposDir, e.Name(), ".git") + "\n"),
+		})
+	}
+	return out, nil
+}
+
+// applyPointerRepairs writes every repair atomically (temp + rename). On
+// failure it restores the pointers already written and returns the error.
+func applyPointerRepairs(repairs []pointerRepair, write func(string, []byte) error) error {
+	for i, r := range repairs {
+		if err := write(r.file, r.new); err != nil {
+			for _, done := range repairs[:i] {
+				if rbErr := writeFileAtomic(done.file, done.old); rbErr != nil {
+					slog.Error("rename: restoring worktree pointer", slog.String("file", done.file), slog.String("err", rbErr.Error()))
+				}
+			}
+			return fmt.Errorf("repairing worktree pointer %s: %w", r.file, err)
+		}
+	}
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".gitdir-*")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
