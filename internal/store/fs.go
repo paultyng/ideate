@@ -43,6 +43,9 @@ type FSStore struct {
 	trackingBranch string
 	summaryBackend string
 
+	// writePointer overrides the atomic admin back-pointer write (tests).
+	writePointer func(path string, data []byte) error
+
 	// locks serializes in-process writers against the same idea's
 	// on-disk artifacts (idea.md, backlog.json). See lock.go.
 	locks *slugLockManager

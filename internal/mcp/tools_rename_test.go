@@ -169,7 +169,7 @@ func TestRenameIdea_HandlerRefusesEmptyArgs(t *testing.T) {
 	}
 }
 
-func TestRenameIdea_HandlerRefusesDirtyWorktree(t *testing.T) {
+func TestRenameIdea_HandlerKeepsWorktreeContent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	env := setupRenameManager(t)
@@ -188,30 +188,34 @@ func TestRenameIdea_HandlerRefusesDirtyWorktree(t *testing.T) {
 	if err != nil || len(repos) != 1 {
 		t.Fatalf("ListRepos = %v, %v", repos, err)
 	}
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-	work := filepath.Join(env.ideasDir, idea.Slug, "repos", repos[0].Name, "src", "work.go")
-	if err := os.MkdirAll(filepath.Dir(work), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(canonical, ".git", "info", "exclude"), []byte(".env\n.plans/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(work, []byte("package x"), 0o644); err != nil {
-		t.Fatal(err)
+	wt := filepath.Join(env.ideasDir, idea.Slug, "repos", repos[0].Name)
+	files := map[string]string{"src/work.go": "package x", ".env": "S=1", ".plans/plan.md": "plan"}
+	for rel, content := range files {
+		p := filepath.Join(wt, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"slug": idea.Slug, "new_slug": "renamed-dirty"}
 	res, err := m.handleRenameIdea("scratch-ses")(ctx, req)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || res.IsError {
+		t.Fatalf("handler error: %v isErr=%v content=%v", err, res.IsError, res.Content)
 	}
-	if !res.IsError {
-		t.Fatalf("want tool error, got %v", res.Content)
+	nwt := filepath.Join(env.ideasDir, "renamed-dirty", "repos", repos[0].Name)
+	for rel, content := range files {
+		if data, err := os.ReadFile(filepath.Join(nwt, rel)); err != nil || string(data) != content {
+			t.Errorf("%s = %q, %v; want %q", rel, data, err, content)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(env.ideasDir, "renamed-dirty")); !os.IsNotExist(err) {
-		t.Errorf("target dir exists after refusal: %v", err)
-	}
-	if data, err := os.ReadFile(work); err != nil || string(data) != "package x" {
-		t.Errorf("work file = %q, %v; want untouched", data, err)
+	if out, err := exec.Command("git", "-C", nwt, "status").CombinedOutput(); err != nil {
+		t.Errorf("git status in renamed worktree: %s: %v", out, err)
 	}
 }
