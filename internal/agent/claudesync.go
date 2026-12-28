@@ -64,12 +64,17 @@ func SyncClaudeSessions(ctx context.Context, store ClaudeSyncStore, ideasDir, pr
 	collisions := map[string]bool{}
 	for _, idea := range ideas {
 		ideaPath := filepath.Join(ideasDir, idea.Slug)
-		enc := claudefmt.EncodeProjectDir(ideaPath)
-		if _, exists := encodedToSlug[enc]; exists {
-			collisions[enc] = true
-			continue
+		cands := claudefmt.ProjectDirCandidates(ideaPath)
+		for i, enc := range cands {
+			if i == 1 && enc == cands[0] {
+				break
+			}
+			if _, exists := encodedToSlug[enc]; exists {
+				collisions[enc] = true
+				continue
+			}
+			encodedToSlug[enc] = idea.Slug
 		}
-		encodedToSlug[enc] = idea.Slug
 	}
 
 	if err := ingestUnknownTranscripts(ctx, store, projectsDir, ideasDir, encodedToSlug, collisions); err != nil {
@@ -207,11 +212,11 @@ func orphanMissingTranscripts(
 			if s.Status == model.SessionStatusRunning {
 				continue
 			}
-			cwd := ideaPath
+			cwds := []string{ideaPath}
 			if s.WorkingDir != "" {
-				cwd = s.WorkingDir
+				cwds = []string{s.WorkingDir, ideaPath}
 			}
-			statErr := statTranscript(projectsDir, cwd, s.UUID)
+			statErr := statTranscript(projectsDir, cwds, s.UUID)
 			switch {
 			case statErr == nil:
 				// Transcript present. If we previously marked this
@@ -249,22 +254,20 @@ func orphanMissingTranscripts(
 	return nil
 }
 
-// statTranscript stats the session's transcript under the encoding of cwd
-// and of its symlink-resolved form. Present under either counts as present,
-// so an unsure encoding fails toward not-orphaned.
-func statTranscript(projectsDir, cwd, uuid string) error {
-	cands := []string{cwd}
-	if resolved, err := filepath.EvalSymlinks(cwd); err == nil && resolved != cwd {
-		cands = append(cands, resolved)
-	}
+// statTranscript stats the session's transcript under the encodings of each
+// cwd, raw and symlink-resolved. Present under any counts as present, so an
+// unsure encoding fails toward not-orphaned.
+func statTranscript(projectsDir string, cwds []string, uuid string) error {
 	var firstErr error
-	for _, c := range cands {
-		_, err := os.Stat(filepath.Join(projectsDir, claudefmt.EncodeProjectDir(c), uuid+".jsonl"))
-		if err == nil {
-			return nil
-		}
-		if firstErr == nil {
-			firstErr = err
+	for _, cwd := range cwds {
+		for _, enc := range claudefmt.ProjectDirCandidates(cwd) {
+			_, err := os.Stat(filepath.Join(projectsDir, enc, uuid+".jsonl"))
+			if err == nil {
+				return nil
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	return firstErr

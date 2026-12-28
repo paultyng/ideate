@@ -270,3 +270,38 @@ func TestRenameIdea_HandlerDoesNotOverwriteExistingTranscriptDir(t *testing.T) {
 		t.Errorf("old transcript leaked into existing target: %v", err)
 	}
 }
+
+func TestRenameIdea_HandlerLeavesOutsideCwdTranscriptDirAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := setupRenameManager(t)
+	m, s, projectsDir := env.m, env.store, env.projectsDir
+
+	idea := &model.Idea{Name: "Outside", Status: model.StatusActive}
+	if err := s.Create(ctx, idea); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "elsewhere")
+	if err := s.WriteSession(ctx, idea.Slug, "uuid-1", model.AgentSession{
+		UUID: "uuid-1", Status: model.SessionStatusCompleted, WorkingDir: outside,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outEnc := filepath.Join(projectsDir, claudefmt.EncodeProjectDir(outside))
+	if err := os.MkdirAll(outEnc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outEnc, "unrelated.jsonl"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"slug": idea.Slug, "new_slug": "renamed-outside"}
+	res, err := m.handleRenameIdea("scratch-ses")(ctx, req)
+	if err != nil || res.IsError {
+		t.Fatalf("handler: %v isErr=%v", err, res.IsError)
+	}
+	if _, err := os.Stat(filepath.Join(outEnc, "unrelated.jsonl")); err != nil {
+		t.Errorf("outside cwd transcript dir was moved: %v", err)
+	}
+}

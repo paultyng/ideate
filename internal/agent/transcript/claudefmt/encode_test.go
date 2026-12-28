@@ -1,6 +1,10 @@
 package claudefmt
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestEncodeProjectDir(t *testing.T) {
 	t.Parallel()
@@ -32,5 +36,27 @@ func TestEncodeProjectDir_OnlyAlnumAndDash(t *testing.T) {
 		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
 			t.Fatalf("unexpected %q in %q", c, got)
 		}
+	}
+}
+
+func TestProjectDirCandidates(t *testing.T) {
+	t.Parallel()
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nonexistent leaf under a symlinked parent still resolves the parent.
+	got := ProjectDirCandidates(filepath.Join(link, "gone"))
+	if got[0] != EncodeProjectDir(filepath.Join(link, "gone")) || got[1] != EncodeProjectDir(filepath.Join(resolved, "gone")) {
+		t.Errorf("candidates = %v", got)
+	}
+	plain := ProjectDirCandidates(filepath.Join(resolved, "x"))
+	if plain[0] != plain[1] {
+		t.Errorf("no symlink: candidates differ: %v", plain)
 	}
 }

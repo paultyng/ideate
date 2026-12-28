@@ -49,6 +49,25 @@ func EncodeProjectDir(absCwd string) string {
 	return sb.String()
 }
 
+// ProjectDirCandidates returns the encoded project dir names for cwd as given
+// and for cwd with symlinks resolved (resolving the longest existing prefix,
+// so a path that no longer exists still resolves its parents). Claude may see
+// either form; the two entries are equal when nothing resolves differently.
+func ProjectDirCandidates(cwd string) [2]string {
+	return [2]string{EncodeProjectDir(cwd), EncodeProjectDir(resolveExisting(cwd))}
+}
+
+func resolveExisting(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return p
+	}
+	return filepath.Join(resolveExisting(parent), filepath.Base(p))
+}
+
 // Record models the small slice of a Claude transcript record that the
 // sync code reads. Unknown fields are ignored.
 type Record struct {

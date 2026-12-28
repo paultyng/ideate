@@ -1140,29 +1140,34 @@ func (m *Manager) handleRenameIdea(sessionID string) server.ToolHandlerFunc {
 					continue
 				}
 				seen[key] = struct{}{}
-				oldEnc := claudefmt.EncodeProjectDir(mv.OldDir)
-				newEnc := claudefmt.EncodeProjectDir(mv.NewDir)
-				if oldEnc == newEnc {
-					continue
+				oldCands := claudefmt.ProjectDirCandidates(mv.OldDir)
+				newCands := claudefmt.ProjectDirCandidates(mv.NewDir)
+				for i := range oldCands {
+					if i == 1 && oldCands[1] == oldCands[0] {
+						break
+					}
+					if oldCands[i] == newCands[i] {
+						continue
+					}
+					from := filepath.Join(projectsDir, oldCands[i])
+					to := filepath.Join(projectsDir, newCands[i])
+					if _, statErr := os.Stat(from); statErr != nil {
+						continue
+					}
+					if _, statErr := os.Stat(to); statErr == nil {
+						slog.Warn("rename: claude projects dir collision; skipping",
+							slog.String("from", from), slog.String("to", to))
+						leftBehind = append(leftBehind, from)
+						continue
+					}
+					if mvErr := os.Rename(from, to); mvErr != nil {
+						slog.Warn("rename: moving claude transcript dir",
+							slog.String("from", from), slog.String("to", to),
+							slog.Any("err", mvErr))
+						continue
+					}
+					movedTranscripts++
 				}
-				from := filepath.Join(projectsDir, oldEnc)
-				to := filepath.Join(projectsDir, newEnc)
-				if _, statErr := os.Stat(from); statErr != nil {
-					continue
-				}
-				if _, statErr := os.Stat(to); statErr == nil {
-					slog.Warn("rename: claude projects dir collision; skipping",
-						slog.String("from", from), slog.String("to", to))
-					leftBehind = append(leftBehind, from)
-					continue
-				}
-				if mvErr := os.Rename(from, to); mvErr != nil {
-					slog.Warn("rename: moving claude transcript dir",
-						slog.String("from", from), slog.String("to", to),
-						slog.Any("err", mvErr))
-					continue
-				}
-				movedTranscripts++
 			}
 		}
 

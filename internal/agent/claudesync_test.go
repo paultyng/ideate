@@ -462,3 +462,13 @@ func TestSyncClaude_SymlinkedIdeasDirNotOrphaned(t *testing.T) {
 		t.Errorf("stop=%q outcome=%q, want not orphaned", got.StopReason, got.Outcome)
 	}
 }
+
+func TestSyncClaude_OutsideOrDeletedWorkingDirWithTranscriptUnderIdeaNotOrphaned(t *testing.T) {
+	t.Parallel()
+	ideasDir := t.TempDir()
+	ideaPath := filepath.Join(ideasDir, "2026-05-04-foo")
+	got := orphanProbe(t, ideasDir, t.TempDir(), filepath.Join(t.TempDir(), "gone", "dir"), ideaPath)
+	if got.StopReason == model.SessionStopReasonOrphaned || got.Outcome == "claude transcript deleted" {
+		t.Errorf("stop=%q outcome=%q, want not orphaned", got.StopReason, got.Outcome)
+	}
+}

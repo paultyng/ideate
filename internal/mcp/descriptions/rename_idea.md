@@ -31,4 +31,4 @@ Args:
 - `new_slug` (string, required): the target slug. Must be a valid
   slugified form (lowercase alphanumeric + hyphens, no spaces).
 
-Returns the new slug as plain text on success.
+Returns the new slug as plain text on success. If a Claude transcript dir could not be moved because the target exists, extra `warning:` lines follow the slug.
