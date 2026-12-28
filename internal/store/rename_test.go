@@ -56,8 +56,10 @@ func TestRenameIdea_BasicAndWorkingDirRewrite(t *testing.T) {
 	if res.SessionsRewired != 2 {
 		t.Errorf("SessionsRewired = %d, want 2", res.SessionsRewired)
 	}
-	if len(res.WorkingDirMoves) != 2 {
-		t.Errorf("WorkingDirMoves = %d, want 2", len(res.WorkingDirMoves))
+	// Only the inside cwd is a transcript-dir move; the outside cwd's
+	// transcript dir belongs to other work and stays put.
+	if len(res.WorkingDirMoves) != 1 || res.WorkingDirMoves[0].OldDir != insideWD {
+		t.Errorf("WorkingDirMoves = %+v, want only the inside cwd", res.WorkingDirMoves)
 	}
 
 	// Verify dir was renamed and old gone.

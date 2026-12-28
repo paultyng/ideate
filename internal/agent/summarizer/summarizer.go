@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -266,9 +267,12 @@ func (s *Summarizer) regenerate(ctx context.Context, slug string) error {
 	transcriptTail := ""
 	transcriptPath := ""
 	if latest != nil && s.projectsDir != "" {
-		transcriptPath = filepath.Join(s.projectsDir,
-			claudefmt.EncodeProjectDir(latest.WorkingDir),
-			latest.UUID+".jsonl")
+		for _, enc := range claudefmt.ProjectDirCandidates(latest.WorkingDir) {
+			transcriptPath = filepath.Join(s.projectsDir, enc, latest.UUID+".jsonl")
+			if _, statErr := os.Stat(transcriptPath); statErr == nil {
+				break
+			}
+		}
 		tail, err := claudefmt.LastNTurns(transcriptPath, s.transcriptTurns)
 		if err == nil {
 			transcriptTail = tail

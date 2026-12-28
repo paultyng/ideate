@@ -34,6 +34,7 @@ var ErrIdeaBusy = errors.New("idea has running sessions; stop them before renami
 // uses these to migrate Claude's per-cwd transcript directories under
 // ~/.claude/projects/ — store deliberately doesn't take a dependency
 // on Claude's encoding scheme, that lives in agent/transcript/claudefmt.
+// Only cwds inside the renamed idea dir are recorded.
 type WorkingDirMove struct {
 	OldDir string
 	NewDir string
@@ -111,7 +112,7 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 	// translation, but capturing them up front simplifies reasoning.
 	var moves []WorkingDirMove
 	for _, sess := range sessions {
-		if sess.WorkingDir == "" {
+		if sess.WorkingDir == "" || !underDir(sess.WorkingDir, oldDir) {
 			continue
 		}
 		moves = append(moves, WorkingDirMove{
@@ -194,6 +195,12 @@ func (s *FSStore) RenameIdea(ctx context.Context, oldSlug, newSlug string) (*Ren
 // If wd lives under oldIdeaDir, the relative portion is preserved
 // under newIdeaDir; otherwise wd is rehomed to newIdeaDir (the new
 // idea root) — external paths can't be tracked across renames.
+// underDir reports whether p is dir or inside it.
+func underDir(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
 func translateWorkingDir(wd, oldIdeaDir, newIdeaDir string) string {
 	rel, err := filepath.Rel(oldIdeaDir, wd)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {

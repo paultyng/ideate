@@ -58,18 +58,23 @@ func SyncClaudeSessions(ctx context.Context, store ClaudeSyncStore, ideasDir, pr
 
 	// Build encoded-cwd → slug map for lookup. If two ideas encode to the
 	// same project dir (extremely unlikely; would require slugs that only
-	// differ by "/" vs "-") we skip ingest for that dir to avoid
+	// differ by non-alphanumeric chars) we skip ingest for that dir to avoid
 	// misattribution.
 	encodedToSlug := map[string]string{}
 	collisions := map[string]bool{}
 	for _, idea := range ideas {
 		ideaPath := filepath.Join(ideasDir, idea.Slug)
-		enc := claudefmt.EncodeProjectDir(ideaPath)
-		if _, exists := encodedToSlug[enc]; exists {
-			collisions[enc] = true
-			continue
+		cands := claudefmt.ProjectDirCandidates(ideaPath)
+		for i, enc := range cands {
+			if i == 1 && enc == cands[0] {
+				break
+			}
+			if _, exists := encodedToSlug[enc]; exists {
+				collisions[enc] = true
+				continue
+			}
+			encodedToSlug[enc] = idea.Slug
 		}
-		encodedToSlug[enc] = idea.Slug
 	}
 
 	if err := ingestUnknownTranscripts(ctx, store, projectsDir, ideasDir, encodedToSlug, collisions); err != nil {
@@ -200,7 +205,6 @@ func orphanMissingTranscripts(
 			continue
 		}
 		ideaPath := filepath.Join(ideasDir, idea.Slug)
-		encDir := filepath.Join(projectsDir, claudefmt.EncodeProjectDir(ideaPath))
 		for _, s := range sessions {
 			if s.Agent != "claude-code" && s.Agent != "claude-code-debug" {
 				continue
@@ -208,8 +212,11 @@ func orphanMissingTranscripts(
 			if s.Status == model.SessionStatusRunning {
 				continue
 			}
-			path := filepath.Join(encDir, s.UUID+".jsonl")
-			_, statErr := os.Stat(path)
+			cwds := []string{ideaPath}
+			if s.WorkingDir != "" {
+				cwds = []string{s.WorkingDir, ideaPath}
+			}
+			statErr := statTranscript(projectsDir, cwds, s.UUID)
 			switch {
 			case statErr == nil:
 				// Transcript present. If we previously marked this
@@ -245,4 +252,23 @@ func orphanMissingTranscripts(
 		}
 	}
 	return nil
+}
+
+// statTranscript stats the session's transcript under the encodings of each
+// cwd, raw and symlink-resolved. Present under any counts as present, so an
+// unsure encoding fails toward not-orphaned.
+func statTranscript(projectsDir string, cwds []string, uuid string) error {
+	var firstErr error
+	for _, cwd := range cwds {
+		for _, enc := range claudefmt.ProjectDirCandidates(cwd) {
+			_, err := os.Stat(filepath.Join(projectsDir, enc, uuid+".jsonl"))
+			if err == nil {
+				return nil
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }

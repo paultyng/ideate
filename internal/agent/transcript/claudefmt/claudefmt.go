@@ -20,21 +20,52 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"github.com/paultyng/ideate/internal/agent/transcript"
 )
 
 // EncodeProjectDir returns the project directory name Claude uses for the
-// given absolute working directory. Encoding is "/" → "-" applied to the
-// absolute path, keeping the leading slash as a leading "-".
+// given absolute working directory: every character outside [A-Za-z0-9]
+// becomes "-" (per UTF-16 code unit, like a JS regex), so a leading "/" is a leading
+// "-" and "." "_" " " and non-ASCII are replaced too.
 //
-// Example: /Users/paul/ideas/foo → -Users-paul-ideas-foo
+// Example: /Users/a.b/my_ideas/foo → -Users-a-b-my-ideas-foo
 //
-// Decoding is intentionally unimplemented — it's lossy ("a-b" could mean
-// "/a-b" or "/a/b"). Callers that need to compare must encode each known
-// cwd and compare against directory entries.
+// Paths producing names over ~200 chars are unverified against Claude Code
+// (it may truncate or hash them).
+//
+// Decoding is intentionally unimplemented: it is lossy. Callers that need to
+// compare must encode each known cwd and compare against directory entries.
 func EncodeProjectDir(absCwd string) string {
-	return strings.ReplaceAll(absCwd, string(filepath.Separator), "-")
+	var sb strings.Builder
+	for _, u := range utf16.Encode([]rune(absCwd)) {
+		if u < 0x80 && (u >= 'a' && u <= 'z' || u >= 'A' && u <= 'Z' || u >= '0' && u <= '9') {
+			sb.WriteByte(byte(u))
+		} else {
+			sb.WriteByte('-')
+		}
+	}
+	return sb.String()
+}
+
+// ProjectDirCandidates returns the encoded project dir names for cwd as given
+// and for cwd with symlinks resolved (resolving the longest existing prefix,
+// so a path that no longer exists still resolves its parents). Claude may see
+// either form; the two entries are equal when nothing resolves differently.
+func ProjectDirCandidates(cwd string) [2]string {
+	return [2]string{EncodeProjectDir(cwd), EncodeProjectDir(resolveExisting(cwd))}
+}
+
+func resolveExisting(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return p
+	}
+	return filepath.Join(resolveExisting(parent), filepath.Base(p))
 }
 
 // Record models the small slice of a Claude transcript record that the

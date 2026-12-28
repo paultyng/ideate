@@ -7,10 +7,10 @@ import { callBinding, getMountedSessionId } from './backend'
 const projectsDir = process.env.TEST_CLAUDE_PROJECTS_DIR || ''
 const ideasDir = process.env.TEST_IDEAS_DIR || ''
 
-// Encodes a working directory the way Claude does: replace each "/" with
-// "-". Mirrors claudefmt.EncodeProjectDir in Go.
+// Encodes a working directory the way Claude does: replace every
+// non-alphanumeric char with "-". Mirrors claudefmt.EncodeProjectDir in Go.
 function encodeProjectDir(absCwd: string): string {
-  return absCwd.split('/').join('-')
+  return absCwd.replace(/[^a-zA-Z0-9]/g, '-')
 }
 
 async function createIdea(page: import('@playwright/test').Page, name: string): Promise<string> {
