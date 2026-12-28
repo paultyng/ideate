@@ -8,9 +8,9 @@ bookkeeping that pointed at the old path:
   sessions whose cwd was outside the idea tree (e.g. started against
   an arbitrary path the human typed in) are rehomed to the new idea
   root.
-- Linked git worktrees under `repos/` are repaired so both the
-  canonical clone's gitdir pointer and the worktree's own `.git` file
-  refer to the new location.
+- Linked git worktrees under `repos/` move with the idea directory.
+  Each canonical clone's gitdir pointer is rewritten to the new
+  location; nothing in the worktree is removed.
 - Claude Code transcript directories under `~/.claude/projects/` are
   moved so `claude --resume <uuid>` still finds the prior session.
 - A `renamed` history event is appended.
