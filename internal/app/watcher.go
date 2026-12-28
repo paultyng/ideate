@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -19,9 +22,10 @@ import (
 // created/modified/removed. Frontend listeners refetch the affected idea.
 const EventIdeaChanged = "idea:changed"
 
-// EventRepoChanged is emitted when a worktree's git admin dir changes —
-// chiefly when HEAD is rewritten on `git checkout` / `git switch`. The
-// payload is {slug, name}; the frontend refetches ListRepos.
+// EventRepoChanged is emitted when a worktree's HEAD or the branch ref it
+// points at changes (checkout, switch, commit, fetch-less ref updates), and
+// when a new worktree dir appears. The payload is {slug, name}; the
+// frontend refetches ListRepos.
 const EventRepoChanged = "repo:changed"
 
 // IdeaChangedPayload describes the affected idea.
@@ -46,10 +50,11 @@ const debounceWindow = 500 * time.Millisecond
 const configFilename = "config.json"
 
 // ideaWatcher watches the ideas directory and emits idea:changed events to
-// the frontend when files inside an idea subdirectory change. It also
-// watches each linked worktree's git admin dir
-// (<canonical>/.git/worktrees/<name>/) for HEAD changes — branch switches —
-// and emits repo:changed events.
+// the frontend when files inside an idea subdirectory change. It also polls
+// each linked worktree's HEAD (and the branch ref it resolves to) every
+// pollInterval and emits repo:changed when either changes. Admin dirs are
+// deliberately not kqueue-watched: that costs ~8 fds per worktree and fires
+// on every git op, including read-only ones like `git status`.
 //
 // The store itself is stateless except for the cached config.json values
 // (branch_prefix, tracking_branch). Writes to <ideasDir>/config.json
@@ -60,10 +65,17 @@ type ideaWatcher struct {
 	reloadConfig func() error
 	w            *fsnotify.Watcher
 
+	pollInterval time.Duration
+
 	mu            sync.Mutex
 	debouncer     map[string]*time.Timer // key → pending emit timer (slug for ideas, "slug/name" for repos)
 	worktreeAdmin map[string]worktreeKey // admin dir abs path → owner
+	worktreeSig   map[string]string      // admin dir abs path → last HEAD/ref signature
 }
+
+// defaultPollInterval bounds repo:changed latency for branch switches and
+// commits.
+const defaultPollInterval = 2 * time.Second
 
 type worktreeKey struct {
 	Slug, Name string
@@ -74,6 +86,11 @@ type worktreeKey struct {
 // caller should continue without live reload. reloadConfig is called when
 // <rootDir>/config.json is written; pass nil to disable that branch.
 func startWatcher(ctx context.Context, rootDir string, emit func(string, any), reloadConfig func() error) (*ideaWatcher, error) {
+	return startWatcherPoll(ctx, rootDir, emit, reloadConfig, defaultPollInterval)
+}
+
+// startWatcherPoll is startWatcher with an injectable worktree poll interval.
+func startWatcherPoll(ctx context.Context, rootDir string, emit func(string, any), reloadConfig func() error, pollInterval time.Duration) (*ideaWatcher, error) {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, fmt.Errorf("creating fsnotify watcher: %w", err)
@@ -84,6 +101,8 @@ func startWatcher(ctx context.Context, rootDir string, emit func(string, any), r
 		emit:          emit,
 		reloadConfig:  reloadConfig,
 		w:             w,
+		pollInterval:  pollInterval,
+		worktreeSig:   make(map[string]string),
 		debouncer:     make(map[string]*time.Timer),
 		worktreeAdmin: make(map[string]worktreeKey),
 	}
@@ -100,7 +119,7 @@ func startWatcher(ctx context.Context, rootDir string, emit func(string, any), r
 // addInitialPaths watches the ideas root + each existing idea subdirectory.
 // fsnotify is non-recursive on Linux/macOS, so each directory is added
 // explicitly. Subdirs created later are picked up via Create events. Linked
-// worktrees discovered under <idea>/repos/ also get an admin-dir watch.
+// worktrees discovered under <idea>/repos/ are registered for HEAD polling.
 func (iw *ideaWatcher) addInitialPaths() error {
 	if err := iw.w.Add(iw.rootDir); err != nil {
 		return fmt.Errorf("watching root: %w", err)
@@ -123,8 +142,8 @@ func (iw *ideaWatcher) addInitialPaths() error {
 	return nil
 }
 
-// seedWorktreeWatches scans <idea>/repos/ for existing worktrees and adds an
-// admin-dir watch for each.
+// seedWorktreeWatches scans <idea>/repos/ for existing worktrees and registers
+// each for HEAD polling.
 func (iw *ideaWatcher) seedWorktreeWatches(slug string) {
 	reposPath := filepath.Join(iw.rootDir, slug, "repos")
 	entries, err := os.ReadDir(reposPath)
@@ -136,15 +155,15 @@ func (iw *ideaWatcher) seedWorktreeWatches(slug string) {
 			continue
 		}
 		if err := iw.AddWorktree(slug, e.Name()); err != nil {
-			slog.Warn("watcher: failed to add worktree admin watch",
+			slog.Warn("watcher: failed to add worktree",
 				slog.String("slug", slug), slog.String("name", e.Name()), slog.Any("err", err))
 		}
 	}
 }
 
-// AddWorktree begins watching the admin dir named by the worktree's .git file
-// for the named worktree so HEAD changes (branch switches, ref updates) emit repo:changed.
-// Safe to call from outside the watcher goroutine.
+// AddWorktree registers the named worktree for HEAD polling so branch
+// switches and commits emit repo:changed. The current state is the baseline;
+// no event fires for it. Safe to call from outside the watcher goroutine.
 func (iw *ideaWatcher) AddWorktree(slug, name string) error {
 	wt := filepath.Join(iw.rootDir, slug, "repos", name)
 	adminDir, err := repo.WorktreeAdmin(wt)
@@ -158,41 +177,141 @@ func (iw *ideaWatcher) AddWorktree(slug, name string) error {
 	if real, err := filepath.EvalSymlinks(abs); err == nil {
 		abs = real
 	}
+	sig, err := headSignature(abs)
+	if err != nil {
+		return fmt.Errorf("reading worktree HEAD: %w", err)
+	}
 
 	iw.mu.Lock()
 	iw.worktreeAdmin[abs] = worktreeKey{Slug: slug, Name: name}
+	iw.worktreeSig[abs] = sig
 	iw.mu.Unlock()
-
-	if err := iw.w.Add(abs); err != nil {
-		return fmt.Errorf("watching admin dir: %w", err)
-	}
 	return nil
 }
 
-// RemoveWorktree stops watching the admin dir for the given worktree.
+// RemoveWorktree stops polling the given worktree.
 func (iw *ideaWatcher) RemoveWorktree(slug, name string) {
 	iw.mu.Lock()
-	var target string
+	defer iw.mu.Unlock()
 	for path, key := range iw.worktreeAdmin {
 		if key.Slug == slug && key.Name == name {
-			target = path
-			break
+			delete(iw.worktreeAdmin, path)
+			delete(iw.worktreeSig, path)
 		}
 	}
-	if target != "" {
-		delete(iw.worktreeAdmin, target)
+}
+
+// headSignature reads (never writes) the admin dir's HEAD and, for a
+// symbolic HEAD, the value of the branch ref in the common git dir. Either
+// changing means branch switch or new commit.
+func headSignature(admin string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(admin, "HEAD"))
+	if err != nil {
+		return "", err
+	}
+	head := strings.TrimSpace(string(data))
+	ref, ok := strings.CutPrefix(head, "ref: ")
+	if !ok {
+		return head, nil
+	}
+	common := admin
+	if cd, err := os.ReadFile(filepath.Join(admin, "commondir")); err == nil {
+		common = strings.TrimSpace(string(cd))
+		if !filepath.IsAbs(common) {
+			common = filepath.Join(admin, common)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(common, "reftable")); err == nil {
+		// Refs live in reftable stacks; any ref or HEAD update rewrites a
+		// tables.list (common for branches, admin for the worktree's HEAD).
+		return head + "\x00" + statSig(filepath.Join(common, "reftable", "tables.list")) +
+			"\x00" + statSig(filepath.Join(admin, "reftable", "tables.list")), nil
+	}
+	val, err := os.ReadFile(filepath.Join(common, filepath.FromSlash(ref)))
+	if err == nil {
+		return head + "\x00" + strings.TrimSpace(string(val)), nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) && !isDirErr(err) {
+		return head, nil // unreadable ref: degrade to HEAD-only
+	}
+	// Ref is packed (or unborn).
+	packed, err := os.ReadFile(filepath.Join(common, "packed-refs"))
+	if err != nil {
+		return head, nil
+	}
+	suffix := " " + ref
+	for _, line := range strings.Split(string(packed), "\n") {
+		if strings.HasSuffix(line, suffix) && !strings.HasPrefix(line, "#") {
+			return head + "\x00" + strings.TrimSuffix(line, suffix), nil
+		}
+	}
+	return head, nil
+}
+
+func statSig(path string) string {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d/%d", fi.Size(), fi.ModTime().UnixNano())
+}
+
+func isDirErr(err error) bool {
+	return errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// pollWorktrees compares each registered worktree's signature to its last
+// seen value and emits repo:changed on differences. A worktree whose HEAD
+// has vanished is dropped silently; removal is announced by its caller.
+func (iw *ideaWatcher) pollWorktrees() {
+	iw.mu.Lock()
+	snap := make(map[string]worktreeKey, len(iw.worktreeAdmin))
+	for p, k := range iw.worktreeAdmin {
+		snap[p] = k
 	}
 	iw.mu.Unlock()
 
-	if target != "" {
-		_ = iw.w.Remove(target)
+	for admin, key := range snap {
+		sig, err := headSignature(admin)
+		if errors.Is(err, fs.ErrNotExist) {
+			iw.mu.Lock()
+			if iw.worktreeAdmin[admin] == key {
+				delete(iw.worktreeAdmin, admin)
+				delete(iw.worktreeSig, admin)
+			}
+			iw.mu.Unlock()
+			continue
+		}
+		if err != nil {
+			slog.Warn("watcher: polling worktree HEAD",
+				slog.String("slug", key.Slug), slog.String("name", key.Name), slog.Any("err", err))
+			continue
+		}
+		iw.mu.Lock()
+		old, tracked := iw.worktreeSig[admin]
+		changed := tracked && old != sig && iw.worktreeAdmin[admin] == key
+		if changed {
+			iw.worktreeSig[admin] = sig
+		}
+		iw.mu.Unlock()
+		if changed {
+			iw.emit(EventRepoChanged, RepoChangedPayload(key))
+		}
 	}
 }
 
 // run consumes fsnotify events until ctx is done.
 func (iw *ideaWatcher) run(ctx context.Context) {
+	var tick <-chan time.Time
+	if iw.pollInterval > 0 {
+		t := time.NewTicker(iw.pollInterval)
+		defer t.Stop()
+		tick = t.C
+	}
 	for {
 		select {
+		case <-tick:
+			iw.pollWorktrees()
 		case <-ctx.Done():
 			_ = iw.w.Close()
 			iw.flushTimers()
@@ -212,15 +331,9 @@ func (iw *ideaWatcher) run(ctx context.Context) {
 	}
 }
 
-// handleEvent classifies an event and schedules a debounced emit. Worktree
-// admin-dir events route to repo:changed; other events route to idea:changed
-// based on the event path's slug parent.
+// handleEvent classifies an event and schedules a debounced emit, routing
+// to idea:changed based on the event path's slug parent.
 func (iw *ideaWatcher) handleEvent(ev fsnotify.Event) {
-	if key, ok := iw.matchWorktree(ev.Name); ok {
-		iw.scheduleRepoEmit(key)
-		return
-	}
-
 	rel, err := filepath.Rel(iw.rootDir, ev.Name)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		return
@@ -271,15 +384,15 @@ func (iw *ideaWatcher) handleEvent(ev fsnotify.Event) {
 
 	// Skip changes deep inside repos/ — those are agent edits to worktree
 	// contents and don't reflect user-visible idea state. Branch switches
-	// inside repos/ are handled via the worktree admin watch above.
+	// inside repos/ are detected by pollWorktrees.
 	// sessions/ is intentionally NOT skipped: session record writes drive
 	// the sidebar status icons, and the existing 500ms debounce keeps a
 	// burst of hook-driven writes from amplifying.
 	sub := parts[1]
 	if strings.HasPrefix(sub, "repos"+string(filepath.Separator)) {
 		// A new worktree directory created directly under repos/ (e.g. via
-		// `ideate repo link` from the CLI while the app is running) needs an
-		// admin watch added. Detect new top-level repos/<name> directories
+		// `ideate repo link` from the CLI while the app is running) needs to
+		// be registered for polling. Detect new top-level repos/<name> directories
 		// only — deeper changes are agent edit noise and stay skipped.
 		repoParts := strings.Split(sub, string(filepath.Separator))
 		if len(repoParts) == 2 && ev.Has(fsnotify.Create) && repoParts[1] != "" && !strings.HasPrefix(repoParts[1], ".") {
@@ -296,28 +409,6 @@ func (iw *ideaWatcher) handleEvent(ev fsnotify.Event) {
 	}
 
 	iw.scheduleEmit(slug)
-}
-
-// matchWorktree returns the worktree owner if eventPath sits inside a
-// watched admin dir.
-func (iw *ideaWatcher) matchWorktree(eventPath string) (worktreeKey, bool) {
-	abs, err := filepath.Abs(eventPath)
-	if err != nil {
-		return worktreeKey{}, false
-	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = real
-	}
-
-	iw.mu.Lock()
-	defer iw.mu.Unlock()
-	// Direct match (dir-level event) or parent match (file inside admin dir).
-	for path, key := range iw.worktreeAdmin {
-		if abs == path || strings.HasPrefix(abs, path+string(filepath.Separator)) {
-			return key, true
-		}
-	}
-	return worktreeKey{}, false
 }
 
 // shouldIgnore returns true for editor noise / atomic-rename temp files.
