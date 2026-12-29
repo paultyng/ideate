@@ -143,11 +143,27 @@ export default function TerminalPanel({ sessionId }: TerminalPanelProps) {
       return true
     })
 
-    try {
-      terminal.loadAddon(new WebglAddon())
-    } catch {
-      // WebGL not available, fall back to canvas renderer
+    // After sleep/wake the GPU context is lost and the glyph atlas with it
+    // (every glyph renders as a thin bar). Swap in a fresh addon on loss.
+    let unmounted = false
+    const loadWebgl = () => {
+      try {
+        const addon = new WebglAddon()
+        addon.onContextLoss(() => {
+          addon.dispose()
+          if (!unmounted) loadWebgl()
+        })
+        terminal.loadAddon(addon)
+      } catch {
+        // WebGL not available, fall back to the default renderer
+      }
     }
+    loadWebgl()
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') terminal.clearTextureAtlas()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     fitIfVisible()
     termDebug('initial fit', sessionId, { cols: terminal.cols, rows: terminal.rows })
@@ -302,6 +318,8 @@ export default function TerminalPanel({ sessionId }: TerminalPanelProps) {
       cancelAnimationFrame(refitRaf)
       containerRef.current?.removeEventListener('focusin', onFocusIn)
       containerRef.current?.removeEventListener('focusout', onFocusOut)
+      unmounted = true
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       stream.close()
       resizeObserver.disconnect()
       terminal.dispose()
