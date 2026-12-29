@@ -23,16 +23,11 @@ export default function IdeaList() {
   const [showArchived, setShowArchived] = useState(false)
 
   useEffect(() => {
-    // Ids order requests; a response older than the last committed one is dropped.
-    let issued = 0
-    let committed = 0
     // Commits ideas and summaries together. A failed fetch keeps prior state.
-    const refreshNow = async () => {
-      const id = ++issued
+    const refreshNow = async (isStale: () => boolean) => {
       try {
         const [list, summaries] = await Promise.all([ListIdeas(), ListSessionSummaries()])
-        if (id < committed) return
-        committed = id
+        if (isStale()) return
         const map: Record<string, store.IdeaSessionSummary> = {}
         for (const s of summaries || []) map[s.slug] = s
         setIdeas(list || [])
@@ -55,6 +50,7 @@ export default function IdeaList() {
     const cancelChanged = subscribe('idea:changed', refresh)
 
     return () => {
+      refresh.cancel()
       clearInterval(sessionInterval)
       cancelChanged()
     }

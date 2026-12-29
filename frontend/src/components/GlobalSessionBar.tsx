@@ -118,8 +118,7 @@ export default function GlobalSessionBar() {
   const { markFocused, score: mruScore } = useMRU()
 
   useEffect(() => {
-    let cancelled = false
-    const refreshNow = async () => {
+    const refreshNow = async (isStale: () => boolean) => {
       try {
         // Dynamic import: ListActiveSessions binding may not exist on older
         // dev-server bundles between Wails regen cycles.
@@ -127,10 +126,10 @@ export default function GlobalSessionBar() {
         const fn = (mod as Record<string, unknown>)['ListActiveSessions'] as (() => Promise<ActiveSession[]>) | undefined
         if (!fn) return
         const list = await fn()
-        if (cancelled) return
+        if (isStale()) return
         setSessions(Array.isArray(list) ? list : [])
       } catch {
-        if (!cancelled) setSessions([])
+        if (!isStale()) setSessions([])
       }
     }
     const refresh = coalesce(refreshNow)
@@ -141,7 +140,7 @@ export default function GlobalSessionBar() {
     const cancelChanged = subscribe('idea:changed', refresh)
     const id = setInterval(refresh, 5000)
     return () => {
-      cancelled = true
+      refresh.cancel()
       clearInterval(id)
       cancelChanged()
     }

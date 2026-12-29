@@ -93,7 +93,7 @@ type ideaSessions struct {
 	sessions []model.AgentSession
 }
 
-// scanIdeasWithSessions lists sessions for every idea dir and calls getIdea
+// scanIdeasWithSessions lists sessions for every dir holding an idea.md and calls getIdea
 // only for ideas with a session accepted by match, so idea.md is never parsed
 // for the rest. Ideas whose getIdea fails are skipped. Results are ordered
 // like FSStore.List (Updated, falling back to Created, descending).
@@ -113,6 +113,11 @@ func scanIdeasWithSessions(
 			continue
 		}
 		slug := e.Name()
+		// idea.md gates what counts as an idea (as in FSStore.List); this skips
+		// hidden and non-idea dirs without listing their sessions.
+		if _, err := os.Stat(filepath.Join(ideasDir, slug, "idea.md")); err != nil {
+			continue
+		}
 		all, err := listSessions(slug)
 		if err != nil {
 			continue

@@ -18,6 +18,14 @@ func scanFixture(t *testing.T, slugs ...string) string {
 			t.Fatal(err)
 		}
 	}
+	for _, s := range slugs {
+		if s == "d" || s == ".hidden" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(dir, s, "idea.md"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// A stray file must not be treated as an idea.
 	if err := os.WriteFile(filepath.Join(dir, "stray.md"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -35,13 +43,14 @@ func isRunningOrDormant(s model.AgentSession) bool {
 
 func TestScanIdeasWithSessions_SkipsParsingUnmatched(t *testing.T) {
 	t.Parallel()
-	dir := scanFixture(t, "a", "b", "c", "d", "e", "f")
+	dir := scanFixture(t, "a", "b", "c", "d", "e", "f", ".hidden")
 	sessions := map[string][]model.AgentSession{
-		"a": {running("a1", "")},
-		"b": {{UUID: "b1", Status: model.SessionStatusDormant}},
-		"c": {{UUID: "c1", Status: model.SessionStatusCompleted}},
-		"d": {running("d1", "")}, // no idea.md
-		"e": {running("e1", "")}, // unparsable idea.md
+		"a":       {running("a1", "")},
+		"b":       {{UUID: "b1", Status: model.SessionStatusDormant}},
+		"c":       {{UUID: "c1", Status: model.SessionStatusCompleted}},
+		"d":       {running("d1", "")}, // no idea.md: skipped before listing sessions
+		".hidden": {running("h1", "")}, // non-idea dir with a session
+		"e":       {running("e1", "")}, // unparsable idea.md
 		// f: no sessions
 	}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -63,11 +72,11 @@ func TestScanIdeasWithSessions_SkipsParsingUnmatched(t *testing.T) {
 	if len(got) != 2 || got[0].idea.Slug != "b" || got[1].idea.Slug != "a" {
 		t.Fatalf("got %+v, want [b a] (Updated desc)", got)
 	}
-	if len(calls) != 4 {
-		t.Fatalf("getIdea called %v, want exactly a,b,d,e (full scan would be 6)", calls)
+	if len(calls) != 3 {
+		t.Fatalf("getIdea called %v, want exactly a,b,e (d has no idea.md; a full scan would parse 6)", calls)
 	}
 	for _, c := range calls {
-		if c == "c" || c == "f" {
+		if c == "c" || c == "f" || c == "d" || c == ".hidden" {
 			t.Errorf("getIdea called for %q, which has no matching session", c)
 		}
 	}
@@ -129,7 +138,7 @@ func TestScanIdeasWithSessions_MissingDirAndListError(t *testing.T) {
 	}
 }
 
-func TestBusyRunningSessions_FilterAndNoParseOfIdle(t *testing.T) {
+func TestBusyRunningSessions_FiltersAcrossIdeas(t *testing.T) {
 	t.Parallel()
 	a, _ := newSessionTestApp(t)
 	busyIdea := &model.Idea{Name: "Busy", Status: model.StatusActive}
@@ -149,7 +158,7 @@ func TestBusyRunningSessions_FilterAndNoParseOfIdle(t *testing.T) {
 	write(busyIdea.Slug, running("waiting", model.SessionActivityWaiting))
 	write(idleIdea.Slug, running("idle", model.SessionActivityIdle))
 	write(idleIdea.Slug, model.AgentSession{UUID: "dormant", Status: model.SessionStatusDormant, Activity: model.SessionActivityActive})
-	// Corrupting idle idea's idea.md proves it is never parsed.
+	// An idea with only non-busy sessions contributes nothing, even if unparsable.
 	if err := os.WriteFile(filepath.Join(a.ideasDir, idleIdea.Slug, "idea.md"), []byte("---\n: : bad\n\x00"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -161,5 +170,48 @@ func TestBusyRunningSessions_FilterAndNoParseOfIdle(t *testing.T) {
 		if b.Slug != busyIdea.Slug {
 			t.Errorf("unexpected slug %q", b.Slug)
 		}
+	}
+}
+
+func TestListActiveSessions_RealStore(t *testing.T) {
+	t.Parallel()
+	a, _ := newSessionTestApp(t)
+	older := &model.Idea{Name: "Older", Status: model.StatusActive, Description: "older summary"}
+	newer := &model.Idea{Name: "Newer", Status: model.StatusPaused, Description: "newer summary"}
+	for _, i := range []*model.Idea{older, newer} {
+		if err := a.store.Create(a.ctx, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Update stamps Updated with the current time, so update newer last.
+	for _, slug := range []string{older.Slug, newer.Slug} {
+		idea, err := a.store.Get(a.ctx, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.store.Update(a.ctx, idea); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	write := func(slug string, s model.AgentSession) {
+		s.Agent, s.Started = "claude-code", time.Now()
+		if err := a.store.WriteSession(a.ctx, slug, s.UUID, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(older.Slug, running("run", model.SessionActivityActive))
+	write(older.Slug, model.AgentSession{UUID: "done", Status: model.SessionStatusCompleted})
+	write(newer.Slug, model.AgentSession{UUID: "dorm", Status: model.SessionStatusDormant})
+
+	got := a.ListActiveSessions()
+	if len(got) != 2 {
+		t.Fatalf("got %+v, want 2 (completed excluded)", got)
+	}
+	if got[0].UUID != "dorm" || got[0].Slug != newer.Slug || got[0].IdeaSummary != "newer summary" || got[0].IdeaStatus != string(model.StatusPaused) || got[0].Activity != string(model.SessionActivityIdle) {
+		t.Errorf("first = %+v", got[0])
+	}
+	if got[1].UUID != "run" || got[1].IdeaName != "Older" || got[1].IdeaSummary != "older summary" || got[1].IdeaStatus != string(model.StatusActive) || got[1].Activity != string(model.SessionActivityActive) {
+		t.Errorf("second = %+v", got[1])
 	}
 }
