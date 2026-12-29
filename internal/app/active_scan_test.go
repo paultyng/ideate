@@ -183,17 +183,7 @@ func TestListActiveSessions_RealStore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Update stamps Updated with the current time, so update newer last.
-	for _, slug := range []string{older.Slug, newer.Slug} {
-		idea, err := a.store.Get(a.ctx, slug)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := a.store.Update(a.ctx, idea); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	// WriteSession touches the idea's Updated, so newer's session is written last.
 	write := func(slug string, s model.AgentSession) {
 		s.Agent, s.Started = "claude-code", time.Now()
 		if err := a.store.WriteSession(a.ctx, slug, s.UUID, s); err != nil {
@@ -202,6 +192,7 @@ func TestListActiveSessions_RealStore(t *testing.T) {
 	}
 	write(older.Slug, running("run", model.SessionActivityActive))
 	write(older.Slug, model.AgentSession{UUID: "done", Status: model.SessionStatusCompleted})
+	time.Sleep(5 * time.Millisecond)
 	write(newer.Slug, model.AgentSession{UUID: "dorm", Status: model.SessionStatusDormant})
 
 	got := a.ListActiveSessions()

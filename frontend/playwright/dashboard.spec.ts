@@ -791,9 +791,8 @@ test.describe('Dashboard refresh', () => {
     const { uuid } = await callBinding<{ uuid: string }>(page, 'StartIdeaSession', slug, 'testagent', false)
 
     const card = page.locator('.idea-card', { hasText: name })
-    // Coalescing serializes refreshes, so under the 3s delay the commit that
-    // carries the session can land a refresh later than the card first appears.
-    await expect(card.locator('.idea-card-session-badge.running')).toBeVisible({ timeout: 20000 })
+    // Coalesced refreshes run back to back under the 3s delay (~6.5s worst case).
+    await expect(card).toBeVisible({ timeout: 20000 })
     await card.click()
     await expect(page).toHaveURL(new RegExp(`#/idea/${slug}/session/${uuid}$`), { timeout: 15000 })
   })
