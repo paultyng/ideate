@@ -3,6 +3,7 @@ import { useNavigate, useLocation, matchPath } from 'react-router-dom'
 import SessionStatusIcon from './SessionStatusIcon'
 import IdeaStatusIcon from './IdeaStatusIcon'
 import { useMRU } from '../contexts/MRUContext'
+import { coalesce } from '../lib/coalesce'
 import { subscribe } from '../lib/events'
 
 interface ActiveSession {
@@ -118,7 +119,7 @@ export default function GlobalSessionBar() {
 
   useEffect(() => {
     let cancelled = false
-    const refresh = async () => {
+    const refreshNow = async () => {
       try {
         // Dynamic import: ListActiveSessions binding may not exist on older
         // dev-server bundles between Wails regen cycles.
@@ -132,11 +133,12 @@ export default function GlobalSessionBar() {
         if (!cancelled) setSessions([])
       }
     }
+    const refresh = coalesce(refreshNow)
     refresh()
     // Watcher pushes `idea:changed` whenever a session record is written
     // (status flips, activity changes). Keep a coarse backstop in case
     // the watcher misses an event on a flaky filesystem.
-    const cancelChanged = subscribe('idea:changed', () => { refresh() })
+    const cancelChanged = subscribe('idea:changed', refresh)
     const id = setInterval(refresh, 5000)
     return () => {
       cancelled = true

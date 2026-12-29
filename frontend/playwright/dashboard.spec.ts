@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { stopAllRunningSessions, waitForAgentReady } from './ptyCapture'
 import {
-  callBinding, delayBinding, delayBindingOnce, emitEvent, evalTerminals, getBindingCalls, rejectBindingOnce, waitForTerminals,
+  callBinding, delayBinding, delayBindingOnce, emitEvent, evalTerminals, getBindingCalls, rejectBindingOnce, spyBinding, waitForTerminals,
 } from './backend'
 
 const ideasDir = process.env.TEST_IDEAS_DIR || ''
@@ -860,4 +860,34 @@ test.describe('Dashboard refresh', () => {
     await expect(card).toBeVisible({ timeout: 10000 })
     await expect(page.getByText('Create your first idea')).toHaveCount(0)
   })
+
+  // A burst of idea:changed during a slow backend call must collapse to the
+  // in-flight call plus at most one trailing call.
+  for (const [label, methods] of [
+    ['GlobalSessionBar', ['ListActiveSessions']],
+    ['IdeaList', ['ListIdeas', 'ListSessionSummaries']],
+  ] as const) {
+    test(`${label} coalesces an idea:changed burst`, async ({ page }) => {
+      await page.goto('/')
+      await expect(page.locator('.dashboard')).toBeVisible()
+      await expect(page.getByText('Loading ideas...')).toHaveCount(0)
+      for (const m of methods) {
+        await spyBinding(page, m)
+        await delayBinding(page, m, 400)
+      }
+      // Let any initial/backstop refresh in flight settle before counting.
+      await page.waitForTimeout(600)
+      const before: Record<string, number> = {}
+      for (const m of methods) before[m] = (await getBindingCalls(page, m)).length
+
+      for (let i = 0; i < 10; i++) await emitEvent(page, 'idea:changed', { slug: 'x' })
+      await page.waitForTimeout(1500)
+
+      for (const m of methods) {
+        const n = (await getBindingCalls(page, m)).length - before[m]
+        expect(n, m).toBeGreaterThanOrEqual(1)
+        expect(n, m).toBeLessThanOrEqual(2)
+      }
+    })
+  }
 })
