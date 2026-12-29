@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { coalesce } from '../lib/coalesce'
 import { ListIdeas, ListSessionSummaries } from '../lib/backend'
 import { subscribe } from '../lib/events'
 import { model, store } from '../lib/types'
@@ -22,16 +23,11 @@ export default function IdeaList() {
   const [showArchived, setShowArchived] = useState(false)
 
   useEffect(() => {
-    // Ids order requests; a response older than the last committed one is dropped.
-    let issued = 0
-    let committed = 0
     // Commits ideas and summaries together. A failed fetch keeps prior state.
-    const refresh = async () => {
-      const id = ++issued
+    const refreshNow = async (isStale: () => boolean) => {
       try {
         const [list, summaries] = await Promise.all([ListIdeas(), ListSessionSummaries()])
-        if (id < committed) return
-        committed = id
+        if (isStale()) return
         const map: Record<string, store.IdeaSessionSummary> = {}
         for (const s of summaries || []) map[s.slug] = s
         setIdeas(list || [])
@@ -42,19 +38,19 @@ export default function IdeaList() {
         // onboarding) until a later event or the backstop commits.
       }
     }
+    const refresh = coalesce(refreshNow)
     // Cards route clicks from summaries; don't render them before the first commit.
-    void refresh()
+    refresh()
 
     // idea:changed (subscribed below) drives most refreshes. Keep a
     // coarse backstop in case the watcher misses an event.
     const sessionInterval = setInterval(refresh, 10000)
 
     // Live-reload the list when any idea changes on disk.
-    const cancelChanged = subscribe('idea:changed', () => {
-      void refresh()
-    })
+    const cancelChanged = subscribe('idea:changed', refresh)
 
     return () => {
+      refresh.cancel()
       clearInterval(sessionInterval)
       cancelChanged()
     }

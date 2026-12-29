@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,24 +24,20 @@ import (
 
 func (a *App) ListActiveSessions() []ActiveSession {
 	ctx := context.Background()
-	ideas, err := a.svc.List(ctx)
-	if err != nil {
-		return nil
-	}
+	matches := scanIdeasWithSessions(a.ideasDir,
+		func(slug string) ([]model.AgentSession, error) { return a.svc.ListSessions(ctx, slug) },
+		func(slug string) (*model.Idea, error) { return a.svc.Get(ctx, slug) },
+		func(s model.AgentSession) bool {
+			return s.Status == model.SessionStatusRunning || s.Status == model.SessionStatusDormant
+		})
 	var out []ActiveSession
-	for _, idea := range ideas {
-		sessions, err := a.svc.ListSessions(ctx, idea.Slug)
-		if err != nil {
-			continue
-		}
+	for _, m := range matches {
+		idea := m.idea
 		updated := idea.Updated.Format(time.RFC3339Nano)
 		if idea.Updated.IsZero() {
 			updated = ""
 		}
-		for _, s := range sessions {
-			if s.Status != model.SessionStatusRunning && s.Status != model.SessionStatusDormant {
-				continue
-			}
+		for _, s := range m.sessions {
 			activity := string(s.Activity)
 			if activity == "" {
 				activity = string(model.SessionActivityIdle)
@@ -69,26 +66,19 @@ func (a *App) ListActiveSessions() []ActiveSession {
 
 func (a *App) BusyRunningSessions() []BusySession {
 	ctx := context.Background()
-	ideas, err := a.svc.List(ctx)
-	if err != nil {
-		return nil
-	}
+	matches := scanIdeasWithSessions(a.ideasDir,
+		func(slug string) ([]model.AgentSession, error) { return a.svc.ListSessions(ctx, slug) },
+		func(slug string) (*model.Idea, error) { return a.svc.Get(ctx, slug) },
+		func(s model.AgentSession) bool {
+			return s.Status == model.SessionStatusRunning &&
+				(s.Activity == model.SessionActivityActive || s.Activity == model.SessionActivityWaiting)
+		})
 	var busy []BusySession
-	for _, idea := range ideas {
-		sessions, err := a.svc.ListSessions(ctx, idea.Slug)
-		if err != nil {
-			continue
-		}
-		for _, s := range sessions {
-			if s.Status != model.SessionStatusRunning {
-				continue
-			}
-			if s.Activity != model.SessionActivityActive && s.Activity != model.SessionActivityWaiting {
-				continue
-			}
+	for _, m := range matches {
+		for _, s := range m.sessions {
 			busy = append(busy, BusySession{
-				Slug:      idea.Slug,
-				IdeaName:  idea.Name,
+				Slug:      m.idea.Slug,
+				IdeaName:  m.idea.Name,
 				UUID:      s.UUID,
 				AgentType: s.Agent,
 				Activity:  string(s.Activity),
@@ -96,6 +86,67 @@ func (a *App) BusyRunningSessions() []BusySession {
 		}
 	}
 	return busy
+}
+
+type ideaSessions struct {
+	idea     model.Idea
+	sessions []model.AgentSession
+}
+
+// scanIdeasWithSessions lists sessions for every dir holding an idea.md and calls getIdea
+// only for ideas with a session accepted by match, so idea.md is never parsed
+// for the rest. Ideas whose getIdea fails are skipped. Results are ordered
+// like FSStore.List (Updated, falling back to Created, descending).
+func scanIdeasWithSessions(
+	ideasDir string,
+	listSessions func(slug string) ([]model.AgentSession, error),
+	getIdea func(slug string) (*model.Idea, error),
+	match func(model.AgentSession) bool,
+) []ideaSessions {
+	entries, err := os.ReadDir(ideasDir)
+	if err != nil {
+		return nil
+	}
+	var out []ideaSessions
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		slug := e.Name()
+		// idea.md gates what counts as an idea (as in FSStore.List); this skips
+		// hidden and non-idea dirs without listing their sessions.
+		if _, err := os.Stat(filepath.Join(ideasDir, slug, "idea.md")); err != nil {
+			continue
+		}
+		all, err := listSessions(slug)
+		if err != nil {
+			continue
+		}
+		var matched []model.AgentSession
+		for _, s := range all {
+			if match(s) {
+				matched = append(matched, s)
+			}
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		idea, err := getIdea(slug)
+		if err != nil {
+			continue
+		}
+		out = append(out, ideaSessions{idea: *idea, sessions: matched})
+	}
+	sortKey := func(i model.Idea) time.Time {
+		if i.Updated.IsZero() {
+			return i.Created
+		}
+		return i.Updated
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return sortKey(out[i].idea).After(sortKey(out[j].idea))
+	})
+	return out
 }
 
 // GetLaunchConfig returns the initial launch config.
