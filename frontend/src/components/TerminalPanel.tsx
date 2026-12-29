@@ -144,26 +144,34 @@ export default function TerminalPanel({ sessionId }: TerminalPanelProps) {
     })
 
     // After sleep/wake the GPU context is lost and the glyph atlas with it
-    // (every glyph renders as a thin bar). Swap in a fresh addon on loss.
-    let unmounted = false
+    // (every glyph renders as a thin bar). Swap in a fresh addon on loss;
+    // after 3 losses within 60s, stay on the default renderer.
+    const lossTimes: number[] = []
     const loadWebgl = () => {
       try {
         const addon = new WebglAddon()
         addon.onContextLoss(() => {
           addon.dispose()
-          if (!unmounted) loadWebgl()
+          const now = Date.now()
+          lossTimes.push(now)
+          while (now - lossTimes[0] > 60_000) lossTimes.shift()
+          if (lossTimes.length < 3) loadWebgl()
+          else fitIfVisible()
         })
         terminal.loadAddon(addon)
       } catch {
         // WebGL not available, fall back to the default renderer
+        fitIfVisible()
       }
     }
     loadWebgl()
 
+    const clearAtlas = () => terminal.clearTextureAtlas()
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') terminal.clearTextureAtlas()
+      if (document.visibilityState === 'visible') clearAtlas()
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', clearAtlas)
 
     fitIfVisible()
     termDebug('initial fit', sessionId, { cols: terminal.cols, rows: terminal.rows })
@@ -318,8 +326,8 @@ export default function TerminalPanel({ sessionId }: TerminalPanelProps) {
       cancelAnimationFrame(refitRaf)
       containerRef.current?.removeEventListener('focusin', onFocusIn)
       containerRef.current?.removeEventListener('focusout', onFocusOut)
-      unmounted = true
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', clearAtlas)
       stream.close()
       resizeObserver.disconnect()
       terminal.dispose()
