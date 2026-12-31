@@ -13,6 +13,9 @@ import (
 // ErrSessionStarting is returned by Start when the uuid is already starting or running.
 var ErrSessionStarting = errors.New("session already starting or running")
 
+// ErrCoordinatorClosed is returned by Start once Shutdown has begun.
+var ErrCoordinatorClosed = errors.New("coordinator is shut down")
+
 // SessionMeta tracks the idea context for a running session.
 type SessionMeta struct {
 	IdeaSlug  string
@@ -24,6 +27,9 @@ type AgentCoordinator struct {
 	mu             sync.RWMutex
 	sessions       map[string]*Session
 	starting       map[string]struct{} // uuids with a Start in flight
+	closing        bool                // set by Shutdown; new Starts are rejected
+	drained        bool                // Shutdown has snapshotted sessions; late Starts stop themselves
+	startWG        sync.WaitGroup      // in-flight Starts; Add only under mu while !closing
 	runners        map[string]AgentRunner
 	sessionMetas   map[string]SessionMeta // uuid → meta
 	stopReasons    map[string]StopReason  // uuid → reason stashed before process exit
@@ -119,6 +125,10 @@ func (c *AgentCoordinator) Start(ctx context.Context, config SessionConfig) (str
 	config.SessionID = uuid
 
 	c.mu.Lock()
+	if c.closing {
+		c.mu.Unlock()
+		return "", ErrCoordinatorClosed
+	}
 	if _, busy := c.starting[uuid]; busy || c.sessions[uuid] != nil {
 		c.mu.Unlock()
 		slog.Info("coordinator: session start rejected",
@@ -127,11 +137,13 @@ func (c *AgentCoordinator) Start(ctx context.Context, config SessionConfig) (str
 		return "", fmt.Errorf("%w: uuid=%s", ErrSessionStarting, uuid)
 	}
 	c.starting[uuid] = struct{}{}
+	c.startWG.Add(1)
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
 		delete(c.starting, uuid)
 		c.mu.Unlock()
+		c.startWG.Done()
 	}()
 
 	outputFunc := func(data []byte) {
@@ -162,6 +174,12 @@ func (c *AgentCoordinator) Start(ctx context.Context, config SessionConfig) (str
 		AgentType: config.AgentType,
 	}
 	c.mu.Lock()
+	if c.drained {
+		// Shutdown gave up waiting and already snapshotted; stop the late session ourselves.
+		c.mu.Unlock()
+		_ = session.Stop()
+		return "", ErrCoordinatorClosed
+	}
 	c.sessions[uuid] = session
 	c.sessionMetas[uuid] = ownMeta
 	c.mu.Unlock()
@@ -478,16 +496,33 @@ func (c *AgentCoordinator) CleanStale() {
 	}
 }
 
-// Shutdown stops all active sessions concurrently. Each Stop() can
-// block up to 5 seconds (SIGTERM grace period before SIGKILL), so
-// serializing N sessions stretched shutdown to N×5s worst case.
-func (c *AgentCoordinator) Shutdown(_ context.Context) {
-	c.mu.RLock()
+// Shutdown rejects new Starts, waits for in-flight Starts (bounded by ctx),
+// then stops all active sessions concurrently. Each Stop() can block up to
+// 5 seconds (SIGTERM grace period before SIGKILL), so serializing N sessions
+// stretched shutdown to N×5s worst case. A Start still stuck when ctx expires
+// stops its own session on completion and returns ErrCoordinatorClosed.
+func (c *AgentCoordinator) Shutdown(ctx context.Context) {
+	c.mu.Lock()
+	c.closing = true
+	c.mu.Unlock()
+
+	inflight := make(chan struct{})
+	go func() {
+		c.startWG.Wait()
+		close(inflight)
+	}()
+	select {
+	case <-inflight:
+	case <-ctx.Done():
+	}
+
+	c.mu.Lock()
+	c.drained = true
 	sessions := make([]*Session, 0, len(c.sessions))
 	for _, s := range c.sessions {
 		sessions = append(sessions, s)
 	}
-	c.mu.RUnlock()
+	c.mu.Unlock()
 
 	var wg sync.WaitGroup
 	wg.Add(len(sessions))
@@ -495,6 +530,11 @@ func (c *AgentCoordinator) Shutdown(_ context.Context) {
 		go func(s *Session) {
 			defer wg.Done()
 			_ = s.Stop()
+			// Stop returns early when another Stop is already in progress.
+			select {
+			case <-s.Wait():
+			case <-ctx.Done():
+			}
 		}(s)
 	}
 	wg.Wait()
