@@ -440,7 +440,10 @@ func (a *App) Shutdown(_ context.Context) {
 	a.stopSleepWatcher(context.Background())
 
 	// Stop all agent sessions first.
-	a.coordinator.Shutdown(context.Background())
+	// Bounded so a hung runner.Run cannot block app quit.
+	agentCtx, agentCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	a.coordinator.Shutdown(agentCtx)
+	agentCancel()
 
 	// Drain the headless summarizer pool. Any in-flight Haiku call
 	// gets ctx-cancelled — partial summaries are dropped, the next

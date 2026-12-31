@@ -530,6 +530,11 @@ func (c *AgentCoordinator) Shutdown(ctx context.Context) {
 		go func(s *Session) {
 			defer wg.Done()
 			_ = s.Stop()
+			// Stop returns early when another Stop is already in progress.
+			select {
+			case <-s.Wait():
+			case <-ctx.Done():
+			}
 		}(s)
 	}
 	wg.Wait()

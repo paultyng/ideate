@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -681,5 +682,83 @@ func TestCoordinator_Shutdown_CtxExpiresWithStuckStart(t *testing.T) {
 	}
 	if n := len(coord.List()); n != 0 {
 		t.Errorf("late session registered: %d listed", n)
+	}
+}
+
+// Invariant: Shutdown does not return while a session's process is alive,
+// even when another Stop already flipped its status (Stop then returns early).
+func TestCoordinator_Shutdown_WaitsForStopInProgress(t *testing.T) {
+	t.Parallel()
+	coord, rr := newRecordingCoordinator(t, false)
+
+	if _, err := coord.Start(context.Background(), shutdownCfg(t, "stopping")); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	sess := rr.sessions()[0]
+	sess.mu.Lock()
+	sess.status = StatusStopped // simulate a concurrent Stop mid-flight
+	pid := sess.cmd.Process.Pid
+	sess.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		coord.Shutdown(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("Shutdown returned while process still alive")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Shutdown did not return after process exited")
+	}
+	requireExited(t, sess)
+}
+
+// Invariant: one running and one mid-Start session are both stopped.
+func TestCoordinator_Shutdown_RunningAndInFlight(t *testing.T) {
+	t.Parallel()
+	coord, rr := newRecordingCoordinator(t, true)
+
+	gate := rr.gate
+	rr.gate = nil
+	if _, err := coord.Start(context.Background(), shutdownCfg(t, "running")); err != nil {
+		t.Fatalf("Start running: %v", err)
+	}
+	rr.gate = gate
+
+	startErr := make(chan error, 1)
+	go func() {
+		_, err := coord.Start(context.Background(), shutdownCfg(t, "midstart"))
+		startErr <- err
+	}()
+	waitRunCalls(t, rr, 2)
+
+	done := make(chan struct{})
+	go func() {
+		coord.Shutdown(context.Background())
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(gate)
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Shutdown hung")
+	}
+	if err := <-startErr; err != nil {
+		t.Errorf("Start: %v", err)
+	}
+	got := rr.sessions()
+	if len(got) != 2 {
+		t.Fatalf("got %d sessions, want 2", len(got))
+	}
+	for _, s := range got {
+		requireExited(t, s)
 	}
 }
