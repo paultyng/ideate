@@ -83,6 +83,10 @@ type App struct {
 	// bridge. Nil in tests (no Wails runtime); callers must guard.
 	emitFn func(string, any)
 
+	// Test seams for the startup sequence; nil in production.
+	syncSessionsFn func() error
+	resumeFn       func(ResumeCandidate) error
+
 	// Sleep inhibitor: opt-in toggle that holds an OS sleep assertion
 	// while at least one running session has Activity in {active,
 	// waiting}. State is in-memory only — every app start defaults to
