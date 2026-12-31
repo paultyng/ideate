@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,15 +17,38 @@ import (
 	"github.com/paultyng/ideate/internal/model"
 )
 
+var guardTestAgent struct {
+	once sync.Once
+	bin  string
+	err  error
+}
+
+// buildGuardTestAgent builds testagent once per package run. Per-test
+// builds forked `go` while parallel tests held PTY fds, and fork/exec
+// intermittently failed with EBADF; the build retries on that error.
 func buildGuardTestAgent(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "testagent")
-	cmd := exec.Command("go", "build", "-o", bin, "github.com/paultyng/testagent")
-	cmd.Dir = filepath.Join("..", "..")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building testagent: %s\n%s", err, out)
+	guardTestAgent.once.Do(func() {
+		bin := filepath.Join(testRoot, "testagent")
+		for attempt := 0; attempt < 3; attempt++ {
+			cmd := exec.Command("go", "build", "-o", bin, "github.com/paultyng/testagent")
+			cmd.Dir = filepath.Join("..", "..")
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				guardTestAgent.bin = bin
+				guardTestAgent.err = nil
+				return
+			}
+			guardTestAgent.err = fmt.Errorf("%w\n%s", err, out)
+			if !errors.Is(err, syscall.EBADF) {
+				return
+			}
+		}
+	})
+	if guardTestAgent.err != nil {
+		t.Fatalf("building testagent: %s", guardTestAgent.err)
 	}
-	return bin
+	return guardTestAgent.bin
 }
 
 // countingRunner counts Run calls and optionally blocks on gate before
