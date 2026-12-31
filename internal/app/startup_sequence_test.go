@@ -2,15 +2,16 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/paultyng/ideate/internal/agent"
-	"github.com/paultyng/ideate/internal/agent/transcript/claudefmt"
 	"github.com/paultyng/ideate/internal/model"
 )
 
@@ -46,6 +47,9 @@ func newStartupApp(t *testing.T) (*App, *eventLog) {
 	a, _ := newSessionTestApp(t)
 	// nil ctx skips the Wails crash-recovery toast, which needs a runtime ctx.
 	a.ctx = nil
+	cfgDir := t.TempDir()
+	a.configDir = cfgDir
+	a.coordinator = agent.NewCoordinator(cfgDir)
 	a.coordinator.RegisterRunner("claude-code", &captureRunner{})
 	l := &eventLog{}
 	a.resumeFn = func(c ResumeCandidate) error {
@@ -67,6 +71,43 @@ func writeStoppedSession(t *testing.T, a *App, slug, uuid string, reason model.S
 	}
 }
 
+func writeLiveManifest(t *testing.T, a *App, slug, uuid string) {
+	t.Helper()
+	dir := filepath.Join(a.configDir, "sessions")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(agent.SessionManifest{ID: uuid, PID: os.Getpid(), IdeaSlug: slug, AgentType: "claude-code"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, uuid+".json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sortedAfterSync(t *testing.T, got []string) []string {
+	t.Helper()
+	if len(got) < 2 || got[0] != "sync:start" || got[1] != "sync:end" {
+		t.Fatalf("events = %v; want sync before every resume", got)
+	}
+	rest := append([]string(nil), got[2:]...)
+	sort.Strings(rest)
+	return rest
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestStartupSequence_Order(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,6 +118,14 @@ func TestStartupSequence_Order(t *testing.T) {
 	}
 	writeStoppedSession(t, a, idea.Slug, "idea-crash", model.SessionStopReasonCrash)
 	writeStoppedSession(t, a, model.OrchestratorSlug, "orch-shutdown", model.SessionStopReasonShutdown)
+	writeStoppedSession(t, a, idea.Slug, "live-crash", model.SessionStopReasonCrash)
+	writeLiveManifest(t, a, idea.Slug, "live-crash")
+	idea2 := &model.Idea{Name: "Order Two", Status: model.StatusActive}
+	if err := a.store.Create(ctx, idea2); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	writeStoppedSession(t, a, idea2.Slug, "live-shutdown", model.SessionStopReasonShutdown)
+	writeLiveManifest(t, a, idea2.Slug, "live-shutdown")
 
 	a.syncSessionsFn = func() error {
 		l.add("sync:start")
@@ -92,26 +141,15 @@ func TestStartupSequence_Order(t *testing.T) {
 
 	crashed := []ResumeCandidate{
 		{Slug: idea.Slug, UUID: "idea-crash", AgentType: "claude-code", Reason: model.SessionStopReasonCrash},
+		{Slug: idea.Slug, UUID: "live-crash", AgentType: "claude-code", Reason: model.SessionStopReasonCrash},
 		{Slug: model.OrchestratorSlug, UUID: "orch-crash", AgentType: "claude-code", Reason: model.SessionStopReasonCrash},
 	}
 	a.runStartupSequence(ctx, crashed)
 
-	got := l.get()
-	if len(got) < 2 || got[0] != "sync:start" || got[1] != "sync:end" {
-		t.Fatalf("events = %v; want sync before every resume", got)
-	}
-	resumed := map[string]bool{}
-	for _, e := range got[2:] {
-		resumed[e] = true
-	}
-	if !resumed["resume:orch-crash"] {
-		t.Errorf("orchestrator crash not resumed: %v", got)
-	}
-	if resumed["resume:idea-crash"] {
-		t.Errorf("manifest-less idea session must not resume: %v", got)
-	}
-	if !resumed["resume:orch-shutdown"] {
-		t.Errorf("shutdown orchestrator not resumed after sync: %v", got)
+	rest := sortedAfterSync(t, l.get())
+	want := []string{"resume:live-crash", "resume:live-shutdown", "resume:orch-crash", "resume:orch-shutdown"}
+	if !equalStrings(rest, want) {
+		t.Errorf("resumes = %v; want exactly %v (dead idea-crash must not resume)", rest, want)
 	}
 }
 
@@ -147,7 +185,10 @@ func TestStartupSequence_ZeroRecords(t *testing.T) {
 	}
 }
 
-func TestStartupSequence_AdoptThenSyncLeavesDormant(t *testing.T) {
+// A crashed session with no manifest and no transcript is written by both
+// steps: adopt flips it dormant, then sync orphans it. The final state
+// depends on order (sync first would be overwritten back to dormant).
+func TestStartupSequence_AdoptThenSyncOrphans(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	a, _ := newStartupApp(t)
@@ -163,17 +204,7 @@ func TestStartupSequence_AdoptThenSyncLeavesDormant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteSession: %v", err)
 	}
-	// Transcript exists, so sync must leave the adopted record alone.
-	projectsDir := t.TempDir()
-	dir := filepath.Join(projectsDir, claudefmt.EncodeProjectDir(filepath.Join(a.ideasDir, idea.Slug)))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	line := `{"type":"user","sessionId":"` + uuid + `","cwd":"` + filepath.Join(a.ideasDir, idea.Slug) +
-		`","entrypoint":"cli","timestamp":"` + time.Now().Format(time.RFC3339Nano) + `"}` + "\n"
-	if err := os.WriteFile(filepath.Join(dir, uuid+".jsonl"), []byte(line), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	projectsDir := t.TempDir() // no transcript for uuid
 	a.syncSessionsFn = func() error {
 		return agent.SyncClaudeSessions(ctx, a.store, a.ideasDir, projectsDir)
 	}
@@ -185,7 +216,7 @@ func TestStartupSequence_AdoptThenSyncLeavesDormant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadSession: %v", err)
 	}
-	if got.Status != model.SessionStatusDormant || got.StopReason != "" {
-		t.Errorf("status=%q stop_reason=%q; want dormant, empty", got.Status, got.StopReason)
+	if got.Status != model.SessionStatusDormant || got.StopReason != model.SessionStopReasonOrphaned {
+		t.Errorf("status=%q stop_reason=%q; want dormant, orphaned", got.Status, got.StopReason)
 	}
 }
