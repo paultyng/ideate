@@ -7,6 +7,9 @@ import (
 	"testing"
 )
 
+// testRoot holds per-run temp state shared across tests.
+var testRoot string
+
 // Tests that don't set their own dirs must never fall back to real user data.
 func TestMain(m *testing.M) {
 	root, err := os.MkdirTemp("", "ideate-app-test")
@@ -28,6 +31,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "setting IDEATE_CLAUDE_CONFIG_FILE:", err)
 		os.Exit(1)
 	}
+	testRoot = root
 	code := m.Run()
 	_ = os.RemoveAll(root)
 	os.Exit(code)
