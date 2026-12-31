@@ -392,6 +392,12 @@ func (a *App) StartIdeaSession(slug, agentType string, resume bool) (res *Sessio
 		return nil, fmt.Errorf("loading idea: %w", err)
 	}
 
+	startKey := slug + "\x00" + agentType
+	if _, loaded := a.starting.LoadOrStore(startKey, struct{}{}); loaded {
+		return nil, &SessionInUseError{Err: ErrSessionAlreadyRunning}
+	}
+	defer a.starting.Delete(startKey)
+
 	if existing, err := a.svc.FindRunningSession(a.ctx, slug, agentType); err == nil && existing != nil {
 		if a.coordinator.IsRunning(existing.UUID) {
 			return nil, &SessionInUseError{UUID: existing.UUID, Err: ErrSessionAlreadyRunning}
@@ -607,6 +613,7 @@ func (a *App) ResumeIdeaSession(slug, sessionUUID string) (res *SessionStartResu
 
 	sess.Status = model.SessionStatusRunning
 	sess.StopReason = ""
+	sess.Outcome = ""
 	sess.Ended = nil
 	if err := a.svc.WriteSession(a.ctx, slug, sessionUUID, *sess); err != nil {
 		slog.Warn("writing resumed session record",
