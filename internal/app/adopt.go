@@ -25,7 +25,7 @@ import (
 func (a *App) lazyAdoptIdeaSessions(
 	ctx context.Context,
 	resumeCandidates []ResumeCandidate,
-) []ResumeCandidate {
+) (crash, shutdown []ResumeCandidate) {
 	results := a.coordinator.Adopt(ctx)
 
 	buckets := make(map[string]agent.AdoptBucket, len(results))
@@ -56,21 +56,17 @@ func (a *App) lazyAdoptIdeaSessions(
 		}
 	}
 
-	a.lazyAdoptShutdownSessions(ctx, buckets)
-
-	return keep
+	return keep, a.lazyAdoptShutdownSessions(ctx, buckets)
 }
 
 // lazyAdoptShutdownSessions handles sessions with StopReason=shutdown.
-// Same liveness rule: alive → resume, dead → dormant.
+// Same liveness rule: alive → resume, dead → dormant. Returns the
+// sessions to resume; the caller schedules them.
 func (a *App) lazyAdoptShutdownSessions(
 	ctx context.Context,
 	buckets map[string]agent.AdoptBucket,
-) {
+) []ResumeCandidate {
 	candidates := a.scanResumeCandidates(model.SessionStopReasonShutdown)
-	if len(candidates) == 0 {
-		return
-	}
 
 	var toResume []ResumeCandidate
 	for _, c := range candidates {
@@ -92,9 +88,7 @@ func (a *App) lazyAdoptShutdownSessions(
 		}
 	}
 
-	if len(toResume) > 0 {
-		a.scheduleAutoResume(toResume, false)
-	}
+	return toResume
 }
 
 // markSessionDormant flips a session record from stopped/running to dormant.

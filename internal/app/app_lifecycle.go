@@ -353,40 +353,13 @@ func (a *App) Startup(ctx context.Context) {
 	//   - idea session, PID alive but idle > threshold → kill + dormant
 	//   - idea session, PID dead → dormant
 	//   - orchestrator → always returned for eager resume
-	// It also handles shutdown-stopped sessions internally (replacing the
-	// old resumeShutdownSessions call).
-	go func() {
-		toResume := a.lazyAdoptIdeaSessions(context.Background(), crashed)
-		orchCandidates := make([]ResumeCandidate, 0)
-		ideaCandidates := make([]ResumeCandidate, 0)
-		for _, c := range toResume {
-			if c.Slug == model.OrchestratorSlug {
-				orchCandidates = append(orchCandidates, c)
-			} else {
-				ideaCandidates = append(ideaCandidates, c)
-			}
-		}
-		// Orchestrator uses crash-recovery toast; idea sessions do not
-		// (they were alive and active, so "recovery" is seamless).
-		if len(orchCandidates) > 0 {
-			a.scheduleAutoResume(orchCandidates, true)
-		}
-		if len(ideaCandidates) > 0 {
-			a.scheduleAutoResume(ideaCandidates, false)
-		}
-	}()
-
-	// Reconcile our session history with Claude's on-disk transcripts:
-	// ingest unknown sessions, orphan stale records. Best-effort —
-	// runs concurrently with auto-resume since they touch disjoint
-	// records (auto-resume only revives StopReason=shutdown|crash; sync
-	// only writes new UUIDs or flips StopReason=orphaned).
-	go func() {
-		projectsDir := ideatecfg.DefaultClaudeProjectsDir()
-		if err := agent.SyncClaudeSessions(a.ctx, a.store, a.ideasDir, projectsDir); err != nil {
-			slog.Warn("syncing claude sessions", slog.Any("err", err))
-		}
-	}()
+	//
+	// Adopt, Claude transcript sync and resume run in this order on one
+	// goroutine: adopt and sync both write session records (a crashed
+	// session whose transcript is gone is flipped dormant by one and
+	// orphaned by the other), so they must not interleave, and resume
+	// must see their final state.
+	go a.runStartupSequence(context.Background(), crashed)
 
 	// Start IPC server.
 	srv, err := ipc.NewServer(a.navigate)
@@ -608,6 +581,45 @@ func (a *App) scanResumeCandidates(reason model.SessionStopReason) []ResumeCandi
 	return out
 }
 
+// runStartupSequence runs adopt → Claude session sync → auto-resume in order.
+// A sync error is logged and does not prevent resume.
+func (a *App) runStartupSequence(ctx context.Context, crashed []ResumeCandidate) {
+	crashKeep, shutdownKeep := a.lazyAdoptIdeaSessions(ctx, crashed)
+
+	start := time.Now()
+	if err := a.syncClaudeSessions(); err != nil {
+		slog.Warn("syncing claude sessions", slog.Any("err", err))
+	}
+	slog.Info("startup claude session sync finished", slog.Duration("duration", time.Since(start)))
+
+	var orch, idea []ResumeCandidate
+	for _, c := range crashKeep {
+		if c.Slug == model.OrchestratorSlug {
+			orch = append(orch, c)
+		} else {
+			idea = append(idea, c)
+		}
+	}
+	// Orchestrator uses crash-recovery toast; idea sessions do not
+	// (they were alive and active, so "recovery" is seamless).
+	if len(orch) > 0 {
+		a.scheduleAutoResume(orch, true)
+	}
+	if len(idea) > 0 {
+		a.scheduleAutoResume(idea, false)
+	}
+	if len(shutdownKeep) > 0 {
+		a.scheduleAutoResume(shutdownKeep, false)
+	}
+}
+
+func (a *App) syncClaudeSessions() error {
+	if a.syncSessionsFn != nil {
+		return a.syncSessionsFn()
+	}
+	return agent.SyncClaudeSessions(a.ctx, a.store, a.ideasDir, ideatecfg.DefaultClaudeProjectsDir())
+}
+
 // scheduleAutoResume spawns each candidate concurrently (capped at 4) and
 // emits a one-shot crash-recovery toast event when isCrashRecovery is true.
 
@@ -623,7 +635,7 @@ func (a *App) scheduleAutoResume(candidates []ResumeCandidate, isCrashRecovery b
 		go func(c ResumeCandidate) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if err := a.resumeSession(c); err != nil {
+			if err := a.resumeCandidate(c); err != nil {
 				slog.Warn("auto-resume",
 					slog.String("slug", c.Slug), slog.String("uuid", c.UUID),
 					slog.String("reason", string(c.Reason)), slog.Any("err", err))
@@ -638,6 +650,13 @@ func (a *App) scheduleAutoResume(candidates []ResumeCandidate, isCrashRecovery b
 	if isCrashRecovery && len(resumed) > 0 && a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, "session:recovery", resumed)
 	}
+}
+
+func (a *App) resumeCandidate(c ResumeCandidate) error {
+	if a.resumeFn != nil {
+		return a.resumeFn(c)
+	}
+	return a.resumeSession(c)
 }
 
 // resumeSession spawns an agent for an existing UUID via --resume and
