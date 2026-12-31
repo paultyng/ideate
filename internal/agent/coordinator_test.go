@@ -499,3 +499,187 @@ func TestCoordinator_SnapshotForPersistenceAfterScreenClose(t *testing.T) {
 		t.Errorf("dims of closed screen = %dx%d, want 80x24", e.Cols, e.Rows)
 	}
 }
+
+// recordingRunner remembers every session its inner runner produced.
+type recordingRunner struct {
+	gatingRunner
+	mu   sync.Mutex
+	sess []*Session
+}
+
+func (r *recordingRunner) Run(ctx context.Context, cfg SessionConfig, out OutputFunc) (*Session, error) {
+	s, err := r.gatingRunner.Run(ctx, cfg, out)
+	if err == nil {
+		r.mu.Lock()
+		r.sess = append(r.sess, s)
+		r.mu.Unlock()
+	}
+	return s, err
+}
+
+func (r *recordingRunner) sessions() []*Session {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]*Session(nil), r.sess...)
+}
+
+func waitRunCalls(t *testing.T, r *recordingRunner, n int32) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for r.calls.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("runner reached %d calls, want %d", r.calls.Load(), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func requireExited(t *testing.T, s *Session) {
+	t.Helper()
+	select {
+	case <-s.Wait():
+	case <-time.After(10 * time.Second):
+		t.Fatal("session process still alive")
+	}
+}
+
+func newRecordingCoordinator(t *testing.T, gated bool) (*AgentCoordinator, *recordingRunner) {
+	t.Helper()
+	requirePTY(t)
+	rr := &recordingRunner{gatingRunner: gatingRunner{inner: &TestAgentRunner{BinaryPath: buildTestAgent(t)}}}
+	if gated {
+		rr.gate = make(chan struct{})
+	}
+	coord := NewCoordinator(t.TempDir())
+	coord.RegisterRunner("testagent", rr)
+	return coord, rr
+}
+
+func shutdownCfg(t *testing.T, id string) SessionConfig {
+	return SessionConfig{Name: id, WorkingDir: t.TempDir(), AgentUUID: id, AgentType: "testagent"}
+}
+
+// Invariant: after Shutdown returns, no session (running or mid-Start,
+// including several of each at once) has a live process.
+func TestCoordinator_Shutdown_StopsInFlightStarts(t *testing.T) {
+	t.Parallel()
+	coord, rr := newRecordingCoordinator(t, true)
+
+	const n = 2
+	startErrs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		cfg := shutdownCfg(t, fmt.Sprintf("inflight-%d", i))
+		go func() {
+			_, err := coord.Start(context.Background(), cfg)
+			startErrs <- err
+		}()
+	}
+	waitRunCalls(t, rr, n)
+
+	done := make(chan struct{})
+	go func() {
+		coord.Shutdown(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("Shutdown returned before in-flight Starts finished")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(rr.gate)
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Shutdown did not return after Starts completed")
+	}
+	for i := 0; i < n; i++ {
+		if err := <-startErrs; err != nil {
+			t.Errorf("Start: %v", err)
+		}
+	}
+	got := rr.sessions()
+	if len(got) != n {
+		t.Fatalf("got %d sessions, want %d", len(got), n)
+	}
+	for _, s := range got {
+		requireExited(t, s)
+	}
+}
+
+// Invariant: Start never reaches the runner once Shutdown has begun, and a
+// repeated Shutdown is harmless.
+func TestCoordinator_Shutdown_RejectsStartAfter(t *testing.T) {
+	t.Parallel()
+	coord, rr := newRecordingCoordinator(t, false)
+
+	coord.Shutdown(context.Background())
+	coord.Shutdown(context.Background())
+
+	_, err := coord.Start(context.Background(), shutdownCfg(t, "after"))
+	if !errors.Is(err, ErrCoordinatorClosed) {
+		t.Fatalf("Start after Shutdown: got %v, want ErrCoordinatorClosed", err)
+	}
+	if n := rr.calls.Load(); n != 0 {
+		t.Errorf("runner called %d times after Shutdown", n)
+	}
+}
+
+// Invariant: Shutdown with nothing to stop returns at once.
+func TestCoordinator_Shutdown_NoSessions(t *testing.T) {
+	t.Parallel()
+	coord := NewCoordinator(t.TempDir())
+	done := make(chan struct{})
+	go func() {
+		coord.Shutdown(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Shutdown with no sessions hung")
+	}
+}
+
+// Invariant: Shutdown returns by its ctx deadline even with a stuck Start,
+// and that Start's late session is stopped and reported as closed.
+func TestCoordinator_Shutdown_CtxExpiresWithStuckStart(t *testing.T) {
+	t.Parallel()
+	coord, rr := newRecordingCoordinator(t, true)
+
+	startErr := make(chan error, 1)
+	go func() {
+		_, err := coord.Start(context.Background(), shutdownCfg(t, "stuck"))
+		startErr <- err
+	}()
+	waitRunCalls(t, rr, 1)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		coord.Shutdown(ctx)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Shutdown hung past its ctx deadline")
+	}
+
+	close(rr.gate)
+	select {
+	case err := <-startErr:
+		if !errors.Is(err, ErrCoordinatorClosed) {
+			t.Fatalf("late Start: got %v, want ErrCoordinatorClosed", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("late Start did not return")
+	}
+	for _, s := range rr.sessions() {
+		requireExited(t, s)
+	}
+	if n := len(coord.List()); n != 0 {
+		t.Errorf("late session registered: %d listed", n)
+	}
+}
