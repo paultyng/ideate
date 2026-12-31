@@ -66,6 +66,7 @@ type App struct {
 	svc            *service.IdeaService
 	mcpManager     *ideateMCP.Manager
 	resuming       sync.Map // uuid -> struct{}; per-uuid resume guard
+	starting       sync.Map // slug+"\x00"+agentType -> struct{}; per-(idea,agent) start guard
 	hooksHandler   claudecode.HookHandler
 	events         *pubsub.Broker[pubsub.Event]
 	eventBridge    chan struct{} // closed by startEventBridge to signal exit

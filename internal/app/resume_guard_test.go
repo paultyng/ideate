@@ -287,3 +287,175 @@ func TestStartIdeaSession_CoordinatorStartingMapsToInUse(t *testing.T) {
 		t.Fatalf("blocked Start: %v", err)
 	}
 }
+
+func TestResumeIdeaSession_ClearsOutcome(t *testing.T) {
+	t.Parallel()
+	a, _, slug, uuid := newResumeGuardApp(t, nil)
+	sess, err := a.store.ReadSession(a.ctx, slug, uuid)
+	if err != nil {
+		t.Fatalf("ReadSession: %v", err)
+	}
+	sess.Outcome = "claude transcript deleted"
+	if err := a.store.WriteSession(a.ctx, slug, uuid, *sess); err != nil {
+		t.Fatalf("WriteSession: %v", err)
+	}
+	if _, err := a.ResumeIdeaSession(slug, uuid); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	got, err := a.store.ReadSession(a.ctx, slug, uuid)
+	if err != nil {
+		t.Fatalf("ReadSession: %v", err)
+	}
+	if got.Outcome != "" {
+		t.Errorf("Outcome = %q, want empty", got.Outcome)
+	}
+}
+
+// newStartGuardApp returns an App with a gated counting runner registered
+// under the given agent types and one idea.
+func newStartGuardApp(t *testing.T, gate chan struct{}, agents ...string) (*App, *countingRunner, string) {
+	t.Helper()
+	a, _ := newSessionTestApp(t)
+	a.mcpManager = ideateMCP.NewManager(a.svc, nil, nil)
+	t.Setenv("IDEATE_IDEAS_DIR", a.ideasDir)
+	runner := &countingRunner{inner: &agent.TestAgentRunner{BinaryPath: buildGuardTestAgent(t)}, gate: gate}
+	for _, ag := range agents {
+		a.coordinator.RegisterRunner(ag, runner)
+	}
+	idea := &model.Idea{Name: "Start Guard", Status: model.StatusActive}
+	if err := a.store.Create(a.ctx, idea); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() {
+		sessions, _ := a.store.ListSessions(context.Background(), idea.Slug)
+		for _, s := range sessions {
+			_ = a.coordinator.Stop(context.Background(), s.UUID)
+		}
+	})
+	return a, runner, idea.Slug
+}
+
+func waitRunCalls(t *testing.T, r *countingRunner, want int32) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); r.calls.Load() < want; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Run calls = %d, want %d", r.calls.Load(), want)
+		}
+	}
+}
+
+func TestStartIdeaSession_ConcurrentNewSessionsSingleWinner(t *testing.T) {
+	gate := make(chan struct{})
+	a, runner, slug := newStartGuardApp(t, gate, "testagent")
+
+	const n = 8
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := a.StartIdeaSession(slug, "testagent", false)
+			errs <- err
+		}()
+	}
+	for i := 0; i < n-1; i++ {
+		select {
+		case err := <-errs:
+			var inUse *SessionInUseError
+			if !errors.As(err, &inUse) || !errors.Is(err, ErrSessionAlreadyRunning) {
+				t.Fatalf("loser err = %v, want SessionInUseError(AlreadyRunning)", err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("timed out waiting for losing calls")
+		}
+	}
+	close(gate)
+	wg.Wait()
+	if err := <-errs; err != nil {
+		t.Fatalf("winner err = %v", err)
+	}
+	if got := runner.calls.Load(); got != 1 {
+		t.Errorf("Run calls = %d, want 1", got)
+	}
+	sessions, err := a.store.ListSessions(a.ctx, slug)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 1 {
+		t.Errorf("session records = %d, want 1", len(sessions))
+	}
+}
+
+func TestStartIdeaSession_DifferentAgentsDoNotCollide(t *testing.T) {
+	gate := make(chan struct{})
+	a, runner, slug := newStartGuardApp(t, gate, "testagent", "testagent2")
+
+	errs := make(chan error, 2)
+	for _, ag := range []string{"testagent", "testagent2"} {
+		go func() {
+			_, err := a.StartIdeaSession(slug, ag, false)
+			errs <- err
+		}()
+	}
+	waitRunCalls(t, runner, 2)
+	close(gate)
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("start err = %v", err)
+		}
+	}
+}
+
+func TestStartIdeaSession_DifferentSlugsDoNotCollide(t *testing.T) {
+	gate := make(chan struct{})
+	a, runner, slug1 := newStartGuardApp(t, gate, "testagent")
+	idea2 := &model.Idea{Name: "Start Guard Two", Status: model.StatusActive}
+	if err := a.store.Create(a.ctx, idea2); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() {
+		sessions, _ := a.store.ListSessions(context.Background(), idea2.Slug)
+		for _, s := range sessions {
+			_ = a.coordinator.Stop(context.Background(), s.UUID)
+		}
+	})
+
+	errs := make(chan error, 2)
+	for _, slug := range []string{slug1, idea2.Slug} {
+		go func() {
+			_, err := a.StartIdeaSession(slug, "testagent", false)
+			errs <- err
+		}()
+	}
+	waitRunCalls(t, runner, 2)
+	close(gate)
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("start err = %v", err)
+		}
+	}
+}
+
+func TestStartIdeaSession_GuardKeyReleased(t *testing.T) {
+	a, _, slug := newStartGuardApp(t, nil, "testagent")
+
+	if _, err := a.StartIdeaSession(slug, "testagent", false); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	if _, held := a.starting.Load(slug + "\x00testagent"); held {
+		t.Error("start guard key not released")
+	}
+	// Second start is refused by the running-session check, not the guard.
+	_, err := a.StartIdeaSession(slug, "testagent", false)
+	var inUse *SessionInUseError
+	if !errors.As(err, &inUse) || inUse.UUID == "" {
+		t.Fatalf("err = %v, want SessionInUseError carrying the running UUID", err)
+	}
+
+	// Guard-only refusal carries an empty UUID, so a non-empty UUID proves release.
+	a.starting.Store(slug+"\x00other", struct{}{})
+	if _, err := a.StartIdeaSession(slug, "testagent", false); errors.As(err, &inUse) && inUse.UUID == "" {
+		t.Error("unrelated held key refused start")
+	}
+}
