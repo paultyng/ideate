@@ -164,6 +164,7 @@ func pollReplay(t *testing.T, adapter *coordAdapter, uuid, want string, deadline
 // the fix in tools_sessions.go.
 func TestStartIdeaSession_InitialPromptDelivers(t *testing.T) {
 	requirePTY(t)
+	t.Setenv("IDEATE_AGENT_READY_TIMEOUT_MS", "30000")
 	m, adapter, store := setupRealCoordinator(t)
 
 	handler := m.handleStartIdeaSession("orchestrator-ses")
@@ -226,6 +227,7 @@ func TestStartIdeaSession_InitialPromptDelivers(t *testing.T) {
 // write would race boot and the test would flake.
 func TestSendSessionInput_DormantResumeWaitsForAgentReady(t *testing.T) {
 	requirePTY(t)
+	t.Setenv("IDEATE_AGENT_READY_TIMEOUT_MS", "30000")
 	m, adapter, store := setupRealCoordinator(t)
 
 	// Pre-seed a dormant session record. Resolver's GetIdeaSlug must
