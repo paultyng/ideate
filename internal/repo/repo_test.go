@@ -507,6 +507,8 @@ func setupGitRepo(t *testing.T) string {
 		{"config", "user.email", "test@test.com"},
 		{"config", "user.name", "Test"},
 		{"config", "commit.gpgsign", "false"},
+		// Detached auto-maintenance prunes go-git's half-written worktree admin dirs.
+		{"config", "maintenance.auto", "false"},
 	} {
 		mustGit(t, dir, args...)
 	}
