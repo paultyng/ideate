@@ -53,6 +53,8 @@ func initIntegrationRepo(t *testing.T, dir, origin string) {
 	run("config", "user.email", "test@example.com")
 	run("config", "user.name", "Test")
 	run("config", "commit.gpgsign", "false")
+	// Detached auto-maintenance prunes go-git's half-written worktree admin dirs.
+	run("config", "maintenance.auto", "false")
 	if origin != "" {
 		run("config", "remote.origin.url", origin)
 	}

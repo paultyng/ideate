@@ -376,6 +376,8 @@ func initTestRepoForService(t *testing.T, dir, origin string) {
 	run("config", "user.email", "test@test.com")
 	run("config", "user.name", "Test")
 	run("config", "commit.gpgsign", "false")
+	// Detached auto-maintenance prunes go-git's half-written worktree admin dirs.
+	run("config", "maintenance.auto", "false")
 	if err := os.WriteFile(filepath.Join(dir, ".gitkeep"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}

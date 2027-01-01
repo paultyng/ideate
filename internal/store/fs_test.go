@@ -423,6 +423,8 @@ func initTestRepo(t *testing.T, repoDir, upstreamDir string) {
 	run(repoDir, "config", "user.email", "test@test.com")
 	run(repoDir, "config", "user.name", "Test")
 	run(repoDir, "config", "commit.gpgsign", "false")
+	// Detached auto-maintenance prunes go-git's half-written worktree admin dirs.
+	run(repoDir, "config", "maintenance.auto", "false")
 
 	if err := os.WriteFile(filepath.Join(repoDir, ".gitkeep"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -746,6 +748,8 @@ func newTestGitRepo(t *testing.T) string {
 		{"config", "user.email", "test@test.com"},
 		{"config", "user.name", "Test"},
 		{"config", "commit.gpgsign", "false"},
+		// Detached auto-maintenance prunes go-git's half-written worktree admin dirs.
+		{"config", "maintenance.auto", "false"},
 	} {
 		mustGitCmd(t, dir, args...)
 	}
